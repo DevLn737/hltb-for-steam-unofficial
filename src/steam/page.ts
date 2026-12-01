@@ -39,14 +39,20 @@ function cleanSteamTitle(value: string): string {
 }
 
 export function extractSteamGamePage(documentRef: Document = document, url = location.href): SteamGamePage | null {
-  const appId = new URL(url).pathname.match(/\/app\/(\d+)/)?.[1];
+  const [ , appId, slug] = new URL(url).pathname.match(/\/app\/(\d+)(?:\/([^/]+))?/) ?? [];
   if (!appId) return null;
 
   const domTitle = documentRef.querySelector<HTMLElement>('.apphub_AppName, #appHubAppName')?.textContent;
   const openGraphTitle = documentRef.querySelector<HTMLMetaElement>('meta[property="og:title"]')?.content;
-  const slug = new URL(url).pathname.match(/\/app\/\d+\/([^/]+)/)?.[1];
-  const fallbackTitle = slug ? decodeURIComponent(slug).replace(/_/g, ' ') : '';
-  const title = cleanSteamTitle(domTitle || openGraphTitle || fallbackTitle);
+  let title = cleanSteamTitle(domTitle ?? '') || cleanSteamTitle(openGraphTitle ?? '');
+  if (!title && slug) {
+    try {
+      title = cleanSteamTitle(decodeURIComponent(slug).replace(/_/g, ' '));
+    } catch {
+      return null;
+    }
+  }
+  if (!title) return null;
   const headerImage = documentRef.querySelector<HTMLImageElement>('.game_header_image_full, .game_header_image')?.currentSrc
     || documentRef.querySelector<HTMLImageElement>('.game_header_image_full, .game_header_image')?.src;
   const openGraphImage = documentRef.querySelector<HTMLMetaElement>('meta[property="og:image"]')?.content;
@@ -56,7 +62,7 @@ export function extractSteamGamePage(documentRef: Document = document, url = loc
     openGraphImage,
   ]);
   const backdropUrl = safeSteamArtworkUrl(headerImage || openGraphImage);
-  return title ? { appId, title, artworkUrls, backdropUrl } : null;
+  return { appId, title, artworkUrls, backdropUrl };
 }
 
 export function findWidgetPlacement(documentRef: Document = document): WidgetPlacement | null {

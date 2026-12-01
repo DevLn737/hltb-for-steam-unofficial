@@ -53,8 +53,9 @@ function candidateNames(candidate: MatchCandidate): string[] {
   return [candidate.name, ...(candidate.aliases?.split(/[\n,;]/).map((value) => value.trim()).filter(Boolean) ?? [])];
 }
 
-export function findStrictMatch<T extends MatchCandidate>(title: string, candidates: T[]): TitleMatch<T> | null {
+export function findStrictMatch<T extends MatchCandidate>(title: string, candidates: T[], preferredGameId?: number | null): TitleMatch<T> | null {
   const search = normalizeTitle(title);
+  if (!search) return null;
   const ranked = candidates
     .map((candidate) => ({
       candidate,
@@ -64,6 +65,11 @@ export function findStrictMatch<T extends MatchCandidate>(title: string, candida
 
   const best = ranked[0];
   if (!best || best.score < MIN_SCORE) return null;
-  if (best.score < 1 && ranked[1] && best.score - ranked[1].score < MIN_MARGIN) return null;
+  if (best.score === 1) {
+    const exact = ranked.filter((match) => match.score === 1);
+    if (exact.some(({ candidate }) => candidate.id !== best.candidate.id)) {
+      return exact.find(({ candidate }) => candidate.id === preferredGameId) ?? null;
+    }
+  } else if (ranked[1] && best.score - ranked[1].score < MIN_MARGIN) return null;
   return best;
 }

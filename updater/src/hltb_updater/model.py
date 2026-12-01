@@ -6,20 +6,31 @@ import json
 from typing import Any
 
 
+MAX_SNAPSHOT_INTEGER = 0xFFFFFFFF
+# An increase of N minutes encodes as 4*N + 3 in a snapshot time delta.
+MAX_TIME_MINUTES = (MAX_SNAPSHOT_INTEGER - 3) // 4
+
+
 def positive_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
     try:
         parsed = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return parsed if parsed > 0 else None
+    if not isinstance(value, str) and value != parsed:
+        return None
+    return parsed if 0 < parsed <= MAX_SNAPSHOT_INTEGER else None
 
 
 def seconds_to_minutes(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
     try:
         parsed = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return max(1, round(parsed / 60)) if parsed > 0 else None
+    return max(1, round(parsed / 60)) if 0 < parsed <= MAX_TIME_MINUTES * 60 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,8 +68,13 @@ def extract_record(source: Any) -> GameRecord | None:
     if not isinstance(game, dict):
         return None
     hltb_id = positive_int(game.get("game_id"))
-    title = str(game.get("game_name") or "").strip()
+    title = game.get("game_name")
+    title = title.strip() if isinstance(title, str) else ""
     if hltb_id is None or not title:
+        return None
+    try:
+        title.encode("utf-8")
+    except UnicodeEncodeError:
         return None
     return GameRecord(
         hltb_id=hltb_id,

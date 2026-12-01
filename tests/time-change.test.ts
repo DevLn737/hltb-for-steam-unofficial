@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { describeTimeChange } from '../src/ui/time-change';
 
 describe('completion-time change formatting', () => {
@@ -18,5 +18,17 @@ describe('completion-time change formatting', () => {
     expect(describeTimeChange(null, 'decimal', 'en', baseline)).toBeNull();
     expect(describeTimeChange({ kind: 'delta', minutes: 10 }, 'decimal', 'en', baseline)).toBeNull();
     expect(describeTimeChange({ kind: 'delta', minutes: 10 }, 'hoursMinutes', 'en', baseline)?.text).toBe('▲ 10m');
+  });
+
+  it('preserves the UTC snapshot date west of GMT', () => {
+    const DateTimeFormat = Intl.DateTimeFormat;
+    const format = vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (locales, options) {
+      return new DateTimeFormat(locales, { timeZone: 'America/Los_Angeles', ...options });
+    });
+    try {
+      expect(describeTimeChange({ kind: 'new' }, 'hoursMinutes', 'en', baseline)?.description).toBe('NEW since Jul 22, 2026');
+    } finally {
+      format.mockRestore();
+    }
   });
 });

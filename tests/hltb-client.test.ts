@@ -106,6 +106,43 @@ describe('HltbClient', () => {
     await expect(new HltbClient({ fetch: fetchMock, timeoutMs: 1 }).lookup('Game')).rejects.toBeInstanceOf(HltbNetworkError);
   });
 
+  it('cancels a stalled search body after successful headers', async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const body = new ReadableStream<Uint8Array>({ cancel: () => { canceled = true; } });
+      const fetchMock = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(initResponse())
+        .mockResolvedValueOnce(new Response(body));
+      const lookup = new HltbClient({ fetch: fetchMock, timeoutMs: 100 }).lookup('Game');
+      const result = lookup.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(canceled).toBe(true);
+      await expect(result).resolves.toMatchObject({ name: 'HltbNetworkError', stage: 'search' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('applies one deadline to initialization and search combined', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn<typeof fetch>((url, init) => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(String(url).includes('/init') ? initResponse() : gameResponse()), 70);
+        init?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        });
+      }));
+      const lookup = new HltbClient({ fetch: fetchMock, timeoutMs: 100 }).lookup('Trails in the Sky 1st Chapter');
+      const result = lookup.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(150);
+      await expect(result).resolves.toMatchObject({ name: 'HltbNetworkError', stage: 'search' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('binds the native fetch implementation to the global browser context', async () => {
     const nativeFetch = vi.fn(function (this: unknown) {
       expect(this).toBe(globalThis);

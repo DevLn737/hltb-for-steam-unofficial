@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .database import Database
 from .model import GameRecord
-from .snapshot import STEAM_MAGIC, decode_header, decode_title_bucket, decode_unsigned, verify_candidate
+from .snapshot import decode_steam_index, decode_title_bucket, verify_candidate
 
 
 def restore_snapshot(database: Database, candidate: str | Path, public_key: str | Path) -> int:
@@ -26,12 +26,7 @@ def restore_snapshot(database: Database, candidate: str | Path, public_key: str 
         if entry['kind'] == 'title':
             titles[int(entry['name'], 16)] = decode_title_bucket(raw)
         else:
-            count, offset = decode_header(raw, STEAM_MAGIC)
-            app_id = 0
-            for _ in range(count):
-                delta, offset = decode_unsigned(raw, offset)
-                location, offset = decode_unsigned(raw, offset)
-                app_id += delta
+            for app_id, location in decode_steam_index(raw):
                 mappings[location].append(app_id)
     if any(len(app_ids) > 2 for app_ids in mappings.values()):
         raise ValueError('Snapshot contains more Steam aliases than the database can preserve')

@@ -63,12 +63,19 @@ export class HltbClient {
 
   constructor(options: HltbClientOptions = {}) {
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
-    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.timeoutMs = options.timeoutMs ?? 12_000;
     this.now = options.now ?? Date.now;
   }
 
-  async lookup(title: string): Promise<HltbGameTimes | null> {
-    const response = await this.search(title, true);
+  async lookup(title: string, resolveSteamMapping?: () => Promise<number | null>): Promise<HltbGameTimes | null> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+    let response: HltbSearchResponse;
+    try {
+      response = await this.search(title, true, controller.signal);
+    } finally {
+      clearTimeout(timeout);
+    }
     const candidates = response.data ?? [];
     const matchCandidates: Array<HltbGame & MatchCandidate> = candidates.map((game) => ({
       ...game,
@@ -76,7 +83,10 @@ export class HltbClient {
       name: game.game_name,
       ...(game.game_alias ? { aliases: game.game_alias } : {}),
     }));
-    const match = findStrictMatch(title, matchCandidates);
+    const match = findStrictMatch(title, matchCandidates)
+      ?? (resolveSteamMapping && matchCandidates.length > 1
+        ? findStrictMatch(title, matchCandidates, await resolveSteamMapping())
+        : null);
     if (!match) return null;
     const game = match.candidate;
     return {
@@ -89,8 +99,8 @@ export class HltbClient {
     };
   }
 
-  private async search(title: string, allowRefresh: boolean): Promise<HltbSearchResponse> {
-    const auth = await this.getSession();
+  private async search(title: string, allowRefresh: boolean, signal: AbortSignal): Promise<HltbSearchResponse> {
+    const auth = await this.getSession(signal);
     const payload = {
       searchType: 'games',
       searchTerms: title.split(/\s+/).filter(Boolean),
@@ -127,50 +137,51 @@ export class HltbClient {
         'x-hp-val': auth.hpVal,
       },
       body: JSON.stringify(payload),
-    }, 'search');
+    }, signal, 'search');
 
+    if (!response.ok) void response.body?.cancel().catch(() => undefined);
     if (response.status === 429) {
       throw new HltbRateLimitError(retryAfterSeconds(response.headers, this.now()));
     }
     if ([401, 403, 404].includes(response.status) && allowRefresh) {
       this.session = null;
-      return this.search(title, false);
+      return this.search(title, false, signal);
     }
     if (!response.ok) throw new HltbNetworkError(`HLTB search failed with HTTP ${response.status}`, response.status, undefined, 'search');
-    return this.readJson<HltbSearchResponse>(response, 'Invalid HLTB search response', 'search');
+    return this.readJson<HltbSearchResponse>(response, signal, 'Invalid HLTB search response', 'search');
   }
 
-  private async getSession(): Promise<AuthSession> {
+  private async getSession(signal: AbortSignal): Promise<AuthSession> {
     if (this.session && this.now() < this.session.expiresAt) return this.session;
     const response = await this.request(`${INIT_URL}?t=${this.now()}`, {
       method: 'GET',
       headers: { Accept: '*/*', 'Cache-Control': 'no-cache' },
-    }, 'initialization');
-    if (!response.ok) throw new HltbNetworkError(`HLTB initialization failed with HTTP ${response.status}`, response.status);
-    const raw = await this.readJson<Partial<AuthSession>>(response, 'Invalid HLTB initialization response', 'initialization');
+    }, signal, 'initialization');
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new HltbNetworkError(`HLTB initialization failed with HTTP ${response.status}`, response.status);
+    }
+    const raw = await this.readJson<Partial<AuthSession>>(response, signal, 'Invalid HLTB initialization response', 'initialization');
     if (!raw.token || !raw.hpKey || !raw.hpVal) throw new HltbNetworkError('HLTB initialization response is missing authentication fields');
     this.session = { token: raw.token, hpKey: raw.hpKey, hpVal: raw.hpVal, expiresAt: this.now() + AUTH_TTL_MS };
     return this.session;
   }
 
-  private async request(url: string, init: RequestInit, stage: 'initialization' | 'search'): Promise<Response> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
+  private async request(url: string, init: RequestInit, signal: AbortSignal, stage: 'initialization' | 'search'): Promise<Response> {
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      signal.throwIfAborted();
+      return await this.fetchImpl(url, { ...init, signal });
     } catch (error) {
-      console.warn('[HLTB] request failed before receiving a response', new URL(url).pathname, error);
-      throw new HltbNetworkError(error instanceof Error && error.name === 'AbortError' ? 'HLTB request timed out' : 'HLTB network request failed', undefined, { cause: error }, stage);
-    } finally {
-      clearTimeout(timeout);
+      throw new HltbNetworkError(signal.aborted ? 'HLTB request timed out' : 'HLTB network request failed', undefined, { cause: error }, stage);
     }
   }
 
-  private async readJson<T>(response: Response, message: string, stage: 'initialization' | 'search'): Promise<T> {
+  private async readJson<T>(response: Response, signal: AbortSignal, message: string, stage: 'initialization' | 'search'): Promise<T> {
     try {
-      return await response.json() as T;
+      const body = response.body?.pipeThrough(new TransformStream(), { signal });
+      return await new Response(body).json() as T;
     } catch (error) {
-      throw new HltbNetworkError(message, response.status, { cause: error }, stage);
+      throw new HltbNetworkError(signal.aborted ? 'HLTB request timed out' : message, response.status, { cause: error }, stage);
     }
   }
 }

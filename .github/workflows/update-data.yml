@@ -21,97 +21,126 @@ on:
         type: string
 concurrency:
   group: hltb-data-update
-  cancel-in-progress: false
+  queue: max
 permissions:
   contents: read
 jobs:
   due:
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
     outputs:
       collect: ${{ steps.check.outputs.collect }}
-      republish: ${{ steps.pages_check.outputs.republish }}
+      base: ${{ steps.check.outputs.base }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          persist-credentials: false
       - name: Check age of the actual saved collection
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE_COLLECTION: ${{ github.event_name == 'workflow_dispatch' && (inputs.force || inputs.refresh_through) && 'true' || 'false' }}
-        run: python updater/src/hltb_updater/schedule.py
-      - name: Check for committed snapshots still awaiting publication
-        id: pages_check
-        if: steps.check.outputs.collect == 'false'
         run: |
-          live="$RUNNER_TEMP/hltb-live-stable.json"
-          if ! curl --fail --silent --show-error --max-time 15 --retry 2 \
-            https://devln737.github.io/hltb-for-steam-unofficial/data/v2/stable.json -o "$live" ||
-            ! cmp -s docs/data/v2/stable.json "$live"; then
-            echo 'republish=true' >> "$GITHUB_OUTPUT"
-          fi
-  update:
+          python updater/src/hltb_updater/schedule.py
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  validate:
     needs: due
     if: needs.due.outputs.collect == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.due.outputs.base }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: python -m pip install './updater[test]'
+      - run: python -m pytest updater/tests -q
+  update:
+    needs: [due, validate]
     permissions:
       contents: write
     outputs:
-      remaining: ${{ steps.collect.outputs.remaining }}
+      remaining: ${{ steps.publish.outputs.remaining }}
+      continue_backlog: ${{ steps.collect.outputs.continue_backlog }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-      - uses: actions/setup-python@v7
+          ref: ${{ needs.due.outputs.base }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-      - run: python -m pip install './updater[test]'
-      - run: python -m pytest updater/tests -q
-      - name: Collect resumable chunk and prepare signed channel
+      - run: python -m pip install ./updater
+      - name: Collect resumable chunk and verify its saved checkpoint
         id: collect
         env:
           GH_TOKEN: ${{ github.token }}
-          SNAPSHOT_SIGNING_KEY: ${{ secrets.SNAPSHOT_SIGNING_KEY }}
+          UPDATE_DATABASE: ${{ runner.temp }}/hltb-state.sqlite
           MAX_SECONDS: ${{ inputs.max_seconds || '5400' }}
           MAX_REFRESH: ${{ inputs.max_refresh || '5000' }}
           REFRESH_THROUGH: ${{ inputs.refresh_through }}
         run: python updater/scripts/github-run.py
-      - run: npm ci
-      - name: Import the verified local channel
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.collect.outputs.checkpoint != ''
+        with:
+          node-version: 22
+          cache: npm
+      - name: Validate and publish against the current main branch
+        id: publish
+        if: steps.collect.outputs.checkpoint != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SNAPSHOT_SIGNING_KEY: ${{ secrets.SNAPSHOT_SIGNING_KEY }}
+          UPDATE_CHECKPOINT: ${{ steps.collect.outputs.checkpoint }}
+          UPDATE_DATABASE: ${{ runner.temp }}/hltb-state.sqlite
         shell: bash
         run: |
-          python -m http.server 8765 --bind 127.0.0.1 --directory docs/data/v2 &
-          server=$!
-          trap 'kill "$server"' EXIT
-          for attempt in {1..30}; do
-            if curl --fail --silent http://127.0.0.1:8765/stable.json > /dev/null; then break; fi
-            sleep 1
+          push_token="$GH_TOKEN"
+          signing_key="$SNAPSHOT_SIGNING_KEY"
+          unset GH_TOKEN SNAPSHOT_SIGNING_KEY
+          fetch_main() {
+            git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          }
+          fetch_main
+          for attempt in 1 2 3; do
+            base="$(git rev-parse origin/main)"
+            git reset --hard "$base"
+            python -m pip install ./updater
+            SNAPSHOT_SIGNING_KEY="$signing_key" python updater/scripts/github-run.py prepare
+            npm ci
+            npm run snapshot:update-packaged -- --local docs/data/v2
+            npm run check
+            npm run verify:release-data
+            npm run build:firefox
+            npm run verify:firefox
+            git add docs/data/v2 public/data/hltb-snapshot updater/progress.json
+            git -c user.name='HLTB snapshot updater' -c user.email='noreply@localhost' commit -m 'data: update signed and packaged HLTB snapshots'
+            if GH_TOKEN="$push_token" git -c credential.helper= -c credential.helper='!gh auth git-credential' push origin HEAD:main; then
+              echo "remaining=$(jq -er '.dueCount' updater/progress.json)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            fetch_main
+            remote="$(git rev-parse origin/main)"
+            if [[ "$remote" == "$(git rev-parse HEAD)" ]]; then
+              echo "remaining=$(jq -er '.dueCount' updater/progress.json)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ "$remote" == "$base" ]]; then exit 1; fi
+            echo "::warning::main advanced during publication attempt $attempt; regenerating against $remote"
           done
-          npm run snapshot:update-packaged -- http://127.0.0.1:8765/
-      - run: npm run check
-      - run: npm run verify:release-data
-      - run: npm run build:firefox && npm run verify:firefox
-      - name: Commit current channel and packaged data together
-        run: |
-          git add docs/data/v2 public/data/hltb-snapshot updater/progress.json
-          if git diff --cached --quiet; then exit 0; fi
-          git -c user.name='HLTB snapshot updater' -c user.email='noreply@localhost' commit -m 'data: update signed and packaged HLTB snapshots'
-          git push origin HEAD:main
+          exit 1
   pages:
-    needs: [due, update]
-    if: >-
-      !cancelled() && needs.due.result == 'success' &&
-      (needs.update.result == 'success' ||
-       (needs.update.result == 'skipped' && needs.due.outputs.republish == 'true'))
+    needs: update
+    if: needs.update.outputs.remaining != ''
     uses: ./.github/workflows/pages.yml
     permissions:
       actions: read
@@ -122,6 +151,7 @@ jobs:
     needs: [update, pages]
     if: >-
       needs.update.result == 'success' && needs.pages.result == 'success' &&
+      needs.update.outputs.continue_backlog == 'true' &&
       needs.update.outputs.remaining != '' && needs.update.outputs.remaining != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -23,6 +23,21 @@ function isSnapshotVersion(value: string): boolean {
   return isCalendarDate(`${year}-${month}-${day}`);
 }
 
+export function packagedSnapshotVersion(origin: string | undefined): string | undefined {
+  const version = origin?.match(/packaged from signed snapshot (\d{4}\.\d{2}\.\d{2}\.\d+)$/)?.[1];
+  return version && isSnapshotVersion(version) ? version : undefined;
+}
+
+export function compareSnapshotVersions(left: string, right: string): number {
+  const rightParts = right.split('.');
+  for (const [index, part] of left.split('.').entries()) {
+    const difference = BigInt(part) - BigInt(rightParts[index]!);
+    if (difference < 0n) return -1;
+    if (difference > 0n) return 1;
+  }
+  return 0;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

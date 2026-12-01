@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { browser } from 'wxt/browser';
 import { GameTimesService } from '../src/background/game-times-service';
+import type { LookupResult } from '../src/core/contracts';
 import { HltbClient, type HltbGameTimes } from '../src/hltb/client';
 import { HltbNetworkError } from '../src/hltb/errors';
 import { setCachedGame } from '../src/storage/cache';
@@ -69,12 +71,53 @@ describe('GameTimesService', () => {
     expect(result).toMatchObject({ ok: true, data: { source: 'network', mainStory: 2400, stale: false } });
   });
 
+  it('returns live data when storage reads and writes fail', async () => {
+    const read = vi.spyOn(browser.storage.local, 'get').mockRejectedValue(new Error('read failed'));
+    const write = vi.spyOn(browser.storage.local, 'set').mockRejectedValue(new Error('quota exceeded'));
+    try {
+      await expect(new GameTimesService(new StubClient(found), 2, new StubSnapshot()).getGameTimes('10', 'Game'))
+        .resolves.toMatchObject({ ok: true, data: { source: 'network', mainStory: 2400 } });
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+  });
+
+  it('returns live data if a cache write runs out of quota', async () => {
+    const write = vi.spyOn(browser.storage.local, 'set').mockRejectedValue(new Error('quota exceeded'));
+    try {
+      await expect(new GameTimesService(new StubClient(found), 2, new StubSnapshot()).getGameTimes('10', 'Game'))
+        .resolves.toMatchObject({ ok: true, data: { source: 'network', mainStory: 2400 } });
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.each([[1, 2], [2, 1]])('uses the Steam mapping to resolve exact HLTB ties in order %i, %i', async (first, second) => {
+    const snapshot: SnapshotGameTimes = {
+      gameId: 2, matchedTitle: 'Game', mainStory: 90, mainPlusExtras: null, completionist: null,
+      changes: { mainStory: null, mainPlusExtras: null, completionist: null },
+      baselineUpdatedAt: Date.UTC(2026, 6, 22), updatedAt: Date.UTC(2026, 6, 22),
+    };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json({ token: 'token', hpKey: 'captcha', hpVal: 'pass' }))
+      .mockResolvedValueOnce(Response.json({ data: [first, second].map((id) => ({
+        game_id: id, game_name: 'Game', comp_main: id * 3600,
+      })) }));
+    const service = new GameTimesService(new HltbClient({ fetch }), 2, {
+      lookup: async (_appId, title) => title === '' ? snapshot : { ...snapshot, gameId: 1 },
+    });
+    await expect(service.getGameTimes('10', 'Game')).resolves.toMatchObject({
+      ok: true, data: { source: 'network', gameId: 2, mainStory: 120 },
+    });
+  });
+
   it('returns an expired cached result only after a network failure', async () => {
     await setCachedGame({
       appId: '3375780', gameId: 123, requestedTitle: 'Trails in the Sky 1st Chapter', matchedTitle: found.matchedTitle,
       mainStory: 2400, mainPlusExtras: 3420, completionist: 3480, hltbUrl: found.hltbUrl,
       availability: 'timed',
-      changes: { mainStory: null, mainPlusExtras: null, completionist: null }, baselineUpdatedAt: null, source: 'network', updatedAt: 1, stale: false,
+      changes: { mainStory: null, mainPlusExtras: null, completionist: null }, baselineUpdatedAt: null, source: 'network', updatedAt: Date.now() - 8 * 86_400_000, stale: false,
     });
     const result = await new GameTimesService(new StubClient(new HltbNetworkError('offline')), 2, new StubSnapshot()).getGameTimes('3375780', 'Trails in the Sky 1st Chapter');
     expect(result).toMatchObject({ ok: true, data: { source: 'cache', stale: true, completionist: 3480 } });
@@ -112,6 +155,36 @@ describe('GameTimesService', () => {
     expect(maximum).toBe(2);
   });
 
+  it('falls back promptly when lookups cannot come off the queue', async () => {
+    vi.useFakeTimers();
+    try {
+      const body = () => new Response(new ReadableStream());
+      const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(Response.json({ token: 'token', hpKey: 'captcha', hpVal: 'pass' }))
+        .mockImplementation(async () => body());
+      const snapshot = new StubSnapshot({
+        gameId: 2, matchedTitle: 'Game', mainStory: 90, mainPlusExtras: null, completionist: null,
+        changes: { mainStory: null, mainPlusExtras: null, completionist: null },
+        baselineUpdatedAt: Date.UTC(2026, 6, 22), updatedAt: Date.UTC(2026, 6, 22),
+      });
+      const service = new GameTimesService(new HltbClient({ fetch }), 1, snapshot);
+      const settled: LookupResult[] = [];
+      void service.getGameTimes('10', 'Game').then((result) => settled.push(result));
+      await vi.advanceTimersByTimeAsync(10);
+      void service.getGameTimes('11', 'Other Game').then((result) => settled.push(result));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(settled).toMatchObject([{ ok: true, data: { appId: '11', source: 'snapshot' } }]);
+      await vi.advanceTimersByTimeAsync(13_000);
+      expect(settled).toMatchObject([
+        { ok: true, data: { appId: '11', source: 'snapshot' } },
+        { ok: true, data: { appId: '10', source: 'snapshot' } },
+      ]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('uses the local snapshot in Steam without calling HLTB', async () => {
     let networkCalls = 0;
     class CountingClient extends StubClient {
@@ -130,6 +203,18 @@ describe('GameTimesService', () => {
       .getGameTimes('2258500', 'CRYMACHINA', 'steam');
     expect(networkCalls).toBe(0);
     expect(result).toMatchObject({ ok: true, data: { source: 'snapshot', mainStory: 930, completionist: 1740 } });
+  });
+
+  it('lets Steam retry a timed-out snapshot lookup instead of treating it as a valid miss', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = new GameTimesService(new StubClient(null), 2, { lookup: () => new Promise(() => undefined) });
+      const result = service.getGameTimes('10', 'Game', 'steam');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(result).resolves.toEqual({ ok: false, error: 'service_error' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses only the snapshot in Steam even when a fresh network cache exists', async () => {

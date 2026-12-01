@@ -6,6 +6,24 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ### Fixed
 
+- Resolve ambiguous live HowLongToBeat matches using the Steam App ID and keep lookups usable when the network or local cache fails.
+- Restore the card when Steam rebuilds the page. Apply display settings to the open card and format snapshot calendar dates consistently.
+- Prefer the newer snapshot revision and repair incomplete locally stored snapshots.
+- Validate SQLite checkpoints before replacement and respect pending retries during catalog discovery.
+- Use consistent title bucketing across the collector and extension. Check titles and Steam mappings when validating catalog changes.
+
+## [2.2.8] - 2026-12-01
+
+### Changed
+
+- Refresh the built-in HowLongToBeat database from signed snapshot 2026.11.30.5401. It covers 85,560 games with 60,429 Steam mappings.
+
+### Added
+
+- Allow the updater to recheck games in batches based on the date of their last successful check while preserving scheduled retries.
+
+### Fixed
+
 - Wait for uploaded Pages artifacts before deployment, retry transient deployment failures, and recover unpublished snapshots on the next schedule check.
 - Drain eligible overdue records through consecutive bounded jobs, scheduling the next job after successful validation and Pages deployment instead of waiting for the next cron event.
 - Persist a checkpoint-linked pending-record count with published data so hourly recovery checks can resume an interrupted continuation chain. Stop accelerated collection when the eligible queue is empty.

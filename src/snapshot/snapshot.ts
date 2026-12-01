@@ -1,10 +1,13 @@
 import { browser } from 'wxt/browser';
 import { decodeSteamIndex, decodeTitleBucket, type SteamIndexPair, unpackSnapshotLocation } from '../../shared/snapshot-codec.mjs';
 import { normalizeTitle, snapshotBucket } from '../../shared/title-normalization.mjs';
+import { withTimeout } from '../core/async';
 import type { SnapshotLookupManifest } from './contracts';
 import type { TimeChange } from '../core/contracts';
-import { toLookupManifest } from './manifest';
+import { compareSnapshotVersions, packagedSnapshotVersion, toLookupManifest } from './manifest';
 import type { RemoteSnapshotStore } from './remote-store';
+
+const REMOTE_READ_TIMEOUT_MS = 1_500;
 
 type SnapshotRow = [
   title: string,
@@ -104,8 +107,9 @@ export class HltbSnapshot {
     return matches.length === 1 ? this.toResult(matches[0]!, manifest) : null;
   }
 
-  async getSourceUpdatedAt(): Promise<number> {
-    return Date.parse((await this.getManifest()).sourceUpdatedAt);
+  async getPackagedRevision(): Promise<{ date: number; version: string | undefined }> {
+    const manifest = await this.getManifest();
+    return { date: Date.parse(manifest.sourceUpdatedAt), version: packagedSnapshotVersion(manifest.origin) };
   }
 
   private toResult(row: SnapshotRow, manifest: SnapshotLookupManifest): SnapshotGameTimes {
@@ -196,12 +200,12 @@ export class SnapshotRepository {
 
   async lookup(appId: string, title: string): Promise<SnapshotGameTimes | null> {
     try {
-      const active = await this.store.getActive();
+      const active = await withTimeout(this.store.getActive(), REMOTE_READ_TIMEOUT_MS);
       // An extension upgrade can package newer data than the stored remote snapshot.
-      const packagedUpdatedAt = active
-        ? await this.packaged.getSourceUpdatedAt().catch(() => Number.NEGATIVE_INFINITY)
-        : Number.NEGATIVE_INFINITY;
-      if (active && Date.parse(active.manifest.sourceUpdatedAt) >= packagedUpdatedAt) {
+      const packaged = active ? await this.packaged.getPackagedRevision().catch(() => null) : null;
+      const remoteDate = active ? Date.parse(active.manifest.sourceUpdatedAt) : Number.NaN;
+      if (active && (!packaged || remoteDate > packaged.date || (remoteDate === packaged.date
+        && (!packaged.version || compareSnapshotVersions(active.activeVersion, packaged.version) >= 0)))) {
         if (!this.remote || this.remoteVersion !== active.activeVersion) {
           const version = active.activeVersion;
           const manifest = toLookupManifest(active.manifest);
@@ -217,11 +221,14 @@ export class SnapshotRepository {
           });
           this.remoteVersion = version;
         }
+        const remote = this.remote;
         try {
-          return await this.remote.lookup(appId, title);
+          return await withTimeout(remote.lookup(appId, title), REMOTE_READ_TIMEOUT_MS);
         } catch {
-          this.remote = undefined;
-          this.remoteVersion = undefined;
+          if (this.remote === remote) {
+            this.remote = undefined;
+            this.remoteVersion = undefined;
+          }
         }
       }
     } catch {

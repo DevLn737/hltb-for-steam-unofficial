@@ -7,6 +7,35 @@ import re
 import subprocess
 
 
+def checkpoint_assets(assets: list[dict]) -> list[dict]:
+    return sorted((asset for asset in assets
+                   if re.fullmatch(r'state-\d+-\d+\.sqlite\.gz', asset['name'])
+                   and asset.get('state') == 'uploaded'
+                   and type(asset.get('size')) is int and asset['size'] > 0),
+                  key=lambda asset: (asset['created_at'], asset['id']), reverse=True)
+
+
+def checkpoint_started(asset: dict) -> str:
+    label = asset.get('label') or ''
+    prefix = 'collection-started-at='
+    return label.removeprefix(prefix) if label.startswith(prefix) else asset['created_at']
+
+
+def state_release(repository: str) -> dict | None:
+    release = subprocess.run(['gh', 'api', f'repos/{repository}/releases/tags/updater-state'],
+                             capture_output=True, text=True, timeout=30)
+    if not release.returncode:
+        return json.loads(release.stdout)
+    if '(HTTP 404)' not in release.stderr:
+        raise RuntimeError(release.stderr)
+    return None
+
+
+def load_progress() -> dict | None:
+    path = Path('updater/progress.json')
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else None
+
+
 def backlog_pending(progress: dict | None, checkpoint: str) -> bool:
     if progress is None:
         return False
@@ -34,29 +63,16 @@ def main() -> None:
     last_started = None
     backlog = False
     if not force:
-        repository = os.environ['GITHUB_REPOSITORY']
-        release = subprocess.run(['gh', 'api', f'repos/{repository}/releases/tags/updater-state'],
-                                 capture_output=True, text=True)
-        if release.returncode and '(HTTP 404)' not in release.stderr:
-            raise RuntimeError(release.stderr)
-        if not release.returncode:
-            assets = [asset for asset in json.loads(release.stdout)['assets']
-                      if re.fullmatch(r'state-\d+-\d+\.sqlite\.gz', asset['name'])]
+        release = state_release(os.environ['GITHUB_REPOSITORY'])
+        if release is not None:
+            assets = checkpoint_assets(release['assets'])
             if not assets:
                 raise ValueError('Existing state release has no checkpoint; refusing to reset schedule')
-            latest = max(assets, key=lambda asset: (asset['created_at'], asset['id']))
-            progress_path = Path('updater/progress.json')
-            progress = json.loads(progress_path.read_text(encoding='utf-8')) if progress_path.exists() else None
-            backlog = backlog_pending(progress, latest['name'])
-            _, run_id, suffix = latest['name'].split('-')
-            attempt = suffix.removesuffix('.sqlite.gz')
-            run = json.loads(subprocess.check_output(
-                ['gh', 'api', f'repos/{repository}/actions/runs/{run_id}/attempts/{attempt}'], text=True))
-            last_started = run['run_started_at']
-            if not last_started:
-                raise ValueError('Checkpoint run has no start timestamp')
+            latest = assets[0]
+            backlog = backlog_pending(load_progress(), latest['name'])
+            last_started = checkpoint_started(latest)
     due = collection_due(last_started, datetime.now(timezone.utc), force, backlog)
-    message = f'Collect: {due}; forced: {force}; published backlog: {backlog}; last actual collection start: {last_started}'
+    message = f'Collect: {due}; forced: {force}; published backlog: {backlog}; checkpoint time: {last_started}'
     print(message)
     if output := os.environ.get('GITHUB_OUTPUT'):
         with Path(output).open('a', encoding='utf-8') as stream:

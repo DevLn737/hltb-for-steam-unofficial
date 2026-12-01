@@ -295,6 +295,14 @@ class Database:
             ).fetchall()
         return [int(row["hltb_id"]) for row in rows if int(row["hltb_id"]) not in excluded][:limit]
 
+    def deferred_tail_ids(self, start: int, end: int, today: date) -> set[int]:
+        with self.connect() as connection:
+            rows = connection.execute(
+                "SELECT hltb_id FROM games WHERE hltb_id BETWEEN ? AND ? AND next_refresh_at > ?",
+                (start, end, today.isoformat()),
+            )
+            return {row["hltb_id"] for row in rows}
+
     def initialize_catch_up(self, cutoff: date, created_at: datetime) -> dict[str, int | str | None]:
         cutoff_day = iso_day(cutoff)
         with self.connect() as connection:

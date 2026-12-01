@@ -29,11 +29,12 @@ def digest(value: bytes) -> str:
 def normalize_title(value: str) -> str:
     cleaned = value.translate(str.maketrans("", "", "™®©"))
     cleaned = unicodedata.normalize("NFKD", cleaned).replace("&", " and ")
-    cleaned = "".join(
-        "" if unicodedata.combining(character) else character if character.isalnum() else " "
-        for character in cleaned
-    )
-    return " ".join(cleaned.lower().split())
+    normalized = []
+    for character in cleaned:
+        category = unicodedata.category(character)[0]
+        if category != "M":
+            normalized.append(character if category in "LN" else " ")
+    return " ".join("".join(normalized).lower().split())
 
 
 def snapshot_bucket(normalized: str) -> int:
@@ -142,9 +143,11 @@ def database_digest(rows: list[Any]) -> str:
     return hasher.hexdigest()
 
 
-def load_previous_times(manifest_path: str | Path | None) -> tuple[dict[int, tuple[int | None, int | None, int | None]], str | None]:
+def _load_previous_snapshot(manifest_path: str | Path | None) -> tuple[
+    dict[str, Any], dict[int, tuple[int | None, int | None, int | None]], dict[int, str], dict[int, int],
+]:
     if not manifest_path:
-        return {}, None
+        return {}, {}, {}, {}
     path = Path(manifest_path)
     manifest = json.loads(path.read_text(encoding="utf-8"))
     schema = int(manifest.get("schema", 0))
@@ -152,19 +155,40 @@ def load_previous_times(manifest_path: str | Path | None) -> tuple[dict[int, tup
         raise ValueError("Previous snapshot must use schema 5, 6, or 7")
     pack_path = path.parent / manifest.get("pack", {}).get("path", "snapshot.pack")
     pack = pack_path.read_bytes()
-    result: dict[int, tuple[int | None, int | None, int | None]] = {}
+    times: dict[int, tuple[int | None, int | None, int | None]] = {}
+    titles: dict[int, str] = {}
+    bucket_ids: dict[int, list[int]] = {}
+    steam_entries = []
     magic = {5: b"HT5T", 6: b"HT6T", 7: TITLE_MAGIC}[schema]
     for entry in manifest.get("entries", []):
         if entry.get("kind") != "title":
+            if schema == 7 and entry.get("kind") == "steam":
+                steam_entries.append(entry)
             continue
         start = int(entry["offset"])
         compressed = pack[start:start + int(entry["compressedBytes"])]
-        for row in decode_title_bucket(
+        rows = decode_title_bucket(
             gzip.decompress(compressed), magic=magic,
             with_changes=schema >= 6, with_checked_date=schema >= 7,
-        ):
-            result[int(row[1])] = (row[2], row[3], row[4])
-    return result, manifest.get("sourceUpdatedAt")
+        )
+        for title, game_id, main, extra, completion, *_ in rows:
+            times[game_id] = (main, extra, completion)
+            if schema == 7:
+                titles[game_id] = title
+        if schema == 7:
+            bucket_ids[int(entry["name"], 16)] = [row[1] for row in rows]
+    steam: dict[int, int] = {}
+    for entry in steam_entries:
+        start = int(entry["offset"])
+        compressed = pack[start:start + int(entry["compressedBytes"])]
+        for app_id, location in decode_steam_index(gzip.decompress(compressed)):
+            steam[app_id] = bucket_ids[location >> 16][location & 0xFFFF]
+    return manifest, times, titles, steam
+
+
+def load_previous_times(manifest_path: str | Path | None) -> tuple[dict[int, tuple[int | None, int | None, int | None]], str | None]:
+    manifest, times, _, _ = _load_previous_snapshot(manifest_path)
+    return times, manifest.get("sourceUpdatedAt")
 
 
 def build_snapshot(
@@ -192,7 +216,7 @@ def build_snapshot(
             raise ValueError("Invalid overrides file")
 
     records = {int(row["hltb_id"]): row for row in rows}
-    previous_times, baseline_updated_at = load_previous_times(previous_manifest_path)
+    previous, previous_times, previous_titles, previous_steam = _load_previous_snapshot(previous_manifest_path)
     override_targets: set[int] = set()
     for override in overrides["entries"]:
         game_id = int(override["hltbGameId"])
@@ -204,24 +228,6 @@ def build_snapshot(
     useful_rows = [row for row in rows if int(row["hltb_id"]) in restored_ids or any(row[key] is not None for key in (
         "main_minutes", "extra_minutes", "completion_minutes", "steam_app_id", "steam_alt_app_id"
     )) or int(row["hltb_id"]) in override_targets]
-    current_times = {
-        int(row["hltb_id"]): (row["main_minutes"], row["extra_minutes"], row["completion_minutes"])
-        for row in useful_rows
-    }
-    previous_ids = set(previous_times)
-    current_ids = set(current_times)
-    changed_count = sum(
-        1 for game_id in previous_ids & current_ids
-        if previous_times[game_id] != current_times[game_id]
-    )
-    removed_count = len(previous_ids - current_ids)
-    change_denominator = max(1, len(previous_ids))
-    change_summary = {
-        "addedRecordCount": len(current_ids - previous_ids),
-        "removedRecordCount": removed_count,
-        "changedRecordCount": changed_count,
-        "changedOrRemovedRatio": (changed_count + removed_count) / change_denominator if previous_ids else 0,
-    }
     title_candidates: dict[str, set[int]] = defaultdict(set)
     steam_candidates: dict[int, set[int]] = defaultdict(set)
     title_buckets: list[list[tuple[str, Any]]] = [[] for _ in range(BUCKET_COUNT)]
@@ -235,12 +241,15 @@ def build_snapshot(
         app_id = int(override["appId"])
         game_id = int(override["hltbGameId"])
         steam_candidates[app_id] = {game_id}
+    steam_mappings = {app_id: next(iter(ids)) for app_id, ids in steam_candidates.items() if len(ids) == 1}
+    steam_collisions = len(steam_candidates) - len(steam_mappings)
 
     checked_dates = sorted({str(row["last_success_at"]) for row in useful_rows})
     for checked_date in checked_dates:
         datetime.strptime(checked_date, "%Y-%m-%d")
     checked_date_indexes = {value: index for index, value in enumerate(checked_dates)}
     locations: dict[int, int] = {}
+    changed_ids = set()
     title_payloads: list[bytes] = []
     for bucket_index, bucket in enumerate(title_buckets):
         bucket.sort(key=lambda item: (item[0].encode("utf-8"), int(item[1]["hltb_id"])))
@@ -252,21 +261,37 @@ def build_snapshot(
             locations[game_id] = (bucket_index << 16) | row_index
             current = (row["main_minutes"], row["extra_minutes"], row["completion_minutes"])
             baseline = previous_times.get(game_id, current)
+            if baseline != current or (game_id in previous_titles and previous_titles[game_id] != row["title"]):
+                changed_ids.add(game_id)
             compact.append([row["title"], game_id, *current, checked_date_indexes[str(row["last_success_at"])], *(
                 encode_time_change(baseline[index], current[index]) for index in range(3)
             )])
         title_payloads.append(encode_title_bucket(compact))
 
     steam_buckets: list[list[tuple[int, int]]] = [[] for _ in range(BUCKET_COUNT)]
-    steam_collisions = 0
-    for app_id, game_ids in steam_candidates.items():
-        if len(game_ids) != 1:
-            steam_collisions += 1
-            continue
-        game_id = next(iter(game_ids))
+    for app_id, game_id in steam_mappings.items():
         steam_buckets[app_id % BUCKET_COUNT].append((app_id, locations[game_id]))
     for bucket in steam_buckets:
         bucket.sort()
+
+    if previous.get("schema") == 7:
+        # Compare published HLTB identities. Packing and bucket sorting can move otherwise unchanged rows.
+        for app_id, old_game_id in previous_steam.items():
+            if old_game_id != steam_mappings.get(app_id):
+                changed_ids.add(old_game_id)
+        for app_id, game_id in steam_mappings.items():
+            if game_id != previous_steam.get(app_id):
+                changed_ids.add(game_id)
+    previous_ids = previous_times.keys()
+    current_ids = locations.keys()
+    changed_count = len(changed_ids & previous_ids & current_ids)
+    removed_count = len(previous_ids - current_ids)
+    change_summary = {
+        "addedRecordCount": len(current_ids - previous_ids),
+        "removedRecordCount": removed_count,
+        "changedRecordCount": changed_count,
+        "changedOrRemovedRatio": (changed_count + removed_count) / len(previous_ids) if previous_ids else 0,
+    }
 
     pack = bytearray()
     entries: list[dict[str, Any]] = []
@@ -295,7 +320,7 @@ def build_snapshot(
         "format": "front-coded-uleb128-delta-v3",
         "compression": "gzip",
         "sourceUpdatedAt": source_date,
-        "baselineUpdatedAt": baseline_updated_at or source_date,
+        "baselineUpdatedAt": previous.get("sourceUpdatedAt") or source_date,
         "checkedDates": checked_dates,
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "sourceEntryCount": len(rows),
@@ -318,7 +343,6 @@ def build_snapshot(
         "entries": entries,
     }
     if previous_manifest_path:
-        previous = json.loads(Path(previous_manifest_path).read_text(encoding="utf-8"))
         validate_delta(previous, manifest)
 
     output_path = Path(output)
@@ -383,6 +407,22 @@ def decode_header(value: bytes, magic: bytes) -> tuple[int, int]:
     if not value.startswith(magic):
         raise ValueError("Invalid snapshot bucket magic")
     return decode_unsigned(value, len(magic))
+
+
+def decode_steam_index(value: bytes) -> list[tuple[int, int]]:
+    count, offset = decode_header(value, STEAM_MAGIC)
+    pairs = []
+    app_id = 0
+    while offset < len(value):
+        delta, offset = decode_unsigned(value, offset)
+        location, offset = decode_unsigned(value, offset)
+        app_id += delta
+        if delta == 0 or app_id > 0xFFFFFFFF:
+            raise ValueError("Invalid Steam index ordering")
+        pairs.append((app_id, location))
+    if len(pairs) != count:
+        raise ValueError("Invalid Steam index count")
+    return pairs
 
 
 def decode_title_bucket(
@@ -528,20 +568,12 @@ def verify_candidate(candidate: str | Path, public_key_path: str | Path) -> dict
             title_rows[bucket] = rows
             timed_entries += sum(1 for row in rows if any(value is not None for value in row[2:5]))
         else:
-            pairs = []
-            count, offset = decode_header(raw, STEAM_MAGIC)
-            previous_app_id = 0
-            while offset < len(raw):
-                delta, offset = decode_unsigned(raw, offset)
-                location, offset = decode_unsigned(raw, offset)
-                app_id = previous_app_id + delta
-                if app_id <= previous_app_id or app_id % BUCKET_COUNT != bucket:
-                    raise ValueError(f"Invalid Steam index ordering in {entry['path']}")
-                pairs.append((app_id, location))
-                previous_app_id = app_id
-            if len(pairs) != entry["entries"] or len(pairs) != count:
+            pairs = decode_steam_index(raw)
+            if len(pairs) != entry["entries"]:
                 raise ValueError(f"Invalid Steam index count in {entry['path']}")
-            for _, location in pairs:
+            for app_id, location in pairs:
+                if app_id % BUCKET_COUNT != bucket:
+                    raise ValueError(f"Invalid Steam index bucket in {entry['path']}")
                 title_bucket, row_index = location >> 16, location & 0xFFFF
                 if title_bucket not in title_rows or row_index >= len(title_rows[title_bucket]):
                     raise ValueError(f"Invalid packed title location in {entry['path']}")

@@ -1,9 +1,14 @@
 import { defineConfig } from 'wxt';
 
 const acceptanceSnapshotHost = process.env.WXT_REMOTE_SNAPSHOT_HOST_PERMISSION;
+const minimumChromeVersion = '113';
+const minimumFirefoxVersion = '140';
 
 export default defineConfig({
   manifestVersion: 3,
+  vite: ({ browser }) => ({
+    build: { target: browser === 'firefox' ? `firefox${minimumFirefoxVersion}` : `chrome${minimumChromeVersion}` },
+  }),
   zip: {
     artifactTemplate: '{{name}}-{{version}}-{{browser}}.zip',
     sourcesTemplate: '{{name}}-{{version}}-sources.zip',
@@ -44,9 +49,9 @@ export default defineConfig({
     short_name: '__MSG_extensionShortName__',
     description: '__MSG_extensionDescription__',
     default_locale: 'en',
-    version: '2.2.7',
+    version: '2.2.8',
     homepage_url: 'https://github.com/DevLn737/hltb-for-steam-unofficial',
-    ...(browser === 'firefox' ? {} : { minimum_chrome_version: '88' }),
+    ...(browser === 'firefox' ? {} : { minimum_chrome_version: minimumChromeVersion }),
     permissions: ['storage', 'declarativeNetRequestWithHostAccess'],
     host_permissions: [
       'https://howlongtobeat.com/*',
@@ -81,7 +86,7 @@ export default defineConfig({
       browser_specific_settings: {
         gecko: {
           id: 'hltb-for-steam-unofficial@devln737.github.io',
-          strict_min_version: '140.0',
+          strict_min_version: `${minimumFirefoxVersion}.0`,
           data_collection_permissions: {
             required: ['websiteContent'],
           },

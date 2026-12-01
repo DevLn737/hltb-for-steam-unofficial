@@ -1,13 +1,14 @@
 import { browser } from 'wxt/browser';
 import type { RemoteSnapshotPointer, SnapshotUpdateState } from './contracts';
 import { sha256Hex, verifyPointerSignature } from './crypto';
-import { parseRemoteSnapshotPointer, parseSnapshotManifestV7, resolveSnapshotUrl } from './manifest';
+import { compareSnapshotVersions, parseRemoteSnapshotPointer, parseSnapshotManifestV7, resolveSnapshotUrl } from './manifest';
 import { validateAndExtractPack } from './pack';
 import { REMOTE_SNAPSHOT_BASE_URL, REMOTE_SNAPSHOT_PUBLIC_KEY } from './remote-config';
-import type { RemoteSnapshotStore } from './remote-store';
+import type { ActiveRemoteSnapshot, RemoteSnapshotStore } from './remote-store';
 
 const UPDATE_STATE_KEY = 'snapshot:update:v1';
 const DEFAULT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const DOWNLOAD_TIMEOUT_MS = 45_000;
 
 export interface SnapshotUpdateMetadata {
   lastCheckedAt: number;
@@ -54,9 +55,29 @@ async function responseBytes(response: Response, label: string, maximumBytes: nu
   if (!response.headers.has('content-encoding') && Number.isFinite(length) && length > maximumBytes) {
     throw new Error(`${label} exceeds its size limit`);
   }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > maximumBytes) {
-    throw new Error(`${label} exceeds its size limit`);
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maximumBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw new Error(`${label} exceeds its size limit`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   return bytes;
 }
@@ -84,6 +105,16 @@ export class SnapshotUpdateManager {
     return this.pending;
   }
 
+  private async isComplete(snapshot: ActiveRemoteSnapshot): Promise<boolean> {
+    const { entries } = snapshot.manifest;
+    if (entries.length !== 32) return false;
+    const valid = await Promise.all(entries.map(async (entry) => {
+      const bucket = await this.store.getBucket(snapshot.activeVersion, entry.path);
+      return bucket !== null && bucket.byteLength === entry.compressedBytes && await sha256Hex(bucket) === entry.sha256;
+    }));
+    return valid.every(Boolean);
+  }
+
   private async run(force: boolean): Promise<SnapshotUpdateState> {
     const checkedAt = this.now();
     const previous = await this.metadata.read();
@@ -91,12 +122,15 @@ export class SnapshotUpdateManager {
     if (!force && previous && checkedAt < previous.nextCheckAt) {
       return { status: 'skipped', checkedAt, ...(active ? { activeVersion: active.activeVersion } : {}) };
     }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS);
+    const request = { cache: 'no-store', credentials: 'omit', redirect: 'error', signal: controller.signal } as const;
     try {
       const pointerUrl = resolveSnapshotUrl(this.baseUrl, 'stable.json');
       const signatureUrl = resolveSnapshotUrl(this.baseUrl, 'stable.sig');
       const [pointerResponse, signatureResponse] = await Promise.all([
-        this.fetchImpl(pointerUrl, { cache: 'no-store', credentials: 'omit', redirect: 'error' }),
-        this.fetchImpl(signatureUrl, { cache: 'no-store', credentials: 'omit', redirect: 'error' }),
+        this.fetchImpl(pointerUrl, request),
+        this.fetchImpl(signatureUrl, request),
       ]);
       const [pointerBytes, signatureBytes] = await Promise.all([
         responseBytes(pointerResponse, 'Snapshot pointer', 64 * 1024),
@@ -106,21 +140,22 @@ export class SnapshotUpdateManager {
         throw new Error('Remote snapshot pointer signature is invalid');
       }
       const pointer: RemoteSnapshotPointer = parseRemoteSnapshotPointer(parseJson(pointerBytes));
-      if (active?.activeVersion === pointer.snapshotVersion) {
+      const order = active ? compareSnapshotVersions(pointer.snapshotVersion, active.activeVersion) : 1;
+      if (active && (order < 0 || (order === 0 && await this.isComplete(active).catch(() => false)))) {
         await this.metadata.write({ lastCheckedAt: checkedAt, nextCheckAt: checkedAt + this.intervalMs, activeVersion: active.activeVersion });
         return { status: 'current', checkedAt, activeVersion: active.activeVersion };
       }
 
       const manifestUrl = resolveSnapshotUrl(this.baseUrl, pointer.manifestPath);
       const manifestBytes = await responseBytes(
-        await this.fetchImpl(manifestUrl, { cache: 'no-store', credentials: 'omit', redirect: 'error' }),
+        await this.fetchImpl(manifestUrl, request),
         'Snapshot manifest', 2 * 1024 * 1024,
       );
       if (await sha256Hex(manifestBytes) !== pointer.manifestSha256) throw new Error('Remote snapshot manifest checksum mismatch');
       const manifest = parseSnapshotManifestV7(parseJson(manifestBytes), pointer.snapshotVersion);
       const packUrl = resolveSnapshotUrl(new URL('.', manifestUrl).toString(), manifest.pack.path);
       const pack = await responseBytes(
-        await this.fetchImpl(packUrl, { cache: 'no-store', credentials: 'omit', redirect: 'error' }),
+        await this.fetchImpl(packUrl, request),
         'Snapshot pack', manifest.pack.bytes,
       );
       const buckets = await validateAndExtractPack(manifest, pack);
@@ -132,7 +167,9 @@ export class SnapshotUpdateManager {
       });
       return { status: 'updated', checkedAt, activeVersion: manifest.snapshotVersion };
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown snapshot update error';
+      const message = controller.signal.aborted
+        ? 'Snapshot download timed out'
+        : error instanceof Error ? error.message : 'Unknown snapshot update error';
       await this.metadata.write({
         lastCheckedAt: checkedAt,
         nextCheckAt: checkedAt + this.intervalMs,
@@ -140,6 +177,9 @@ export class SnapshotUpdateManager {
         lastError: message,
       });
       return { status: 'failed', checkedAt, ...(active ? { activeVersion: active.activeVersion } : {}), error: message };
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
     }
   }
 }

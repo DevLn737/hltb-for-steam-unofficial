@@ -1,13 +1,11 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { verifySnapshot } from './verify-snapshot.mjs';
 
-const baseUrl = new URL(process.argv[2] ?? 'https://devln737.github.io/hltb-for-steam-unofficial/data/v2/');
-const target = path.resolve('public/data/hltb-snapshot');
-const temporary = path.resolve('public/data', `.hltb-snapshot.next-${process.pid}`);
-const backup = path.resolve('public/data', `.hltb-snapshot.backup-${process.pid}`);
+const channelUrl = 'https://devln737.github.io/hltb-for-steam-unofficial/data/v2/';
 const publicKey = createPublicKey({
   key: {
     kty: 'EC',
@@ -23,10 +21,14 @@ function digest(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-async function download(relativePath) {
-  const response = await fetch(new URL(relativePath, baseUrl));
-  if (!response.ok) throw new Error(`Unable to download ${relativePath} (HTTP ${response.status})`);
-  return Buffer.from(await response.arrayBuffer());
+export function remoteSnapshotReader(baseUrl) {
+  return async (relativePath) => {
+    const response = await fetch(new URL(relativePath, baseUrl), {
+      cache: 'no-store', signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) throw new Error(`Unable to download ${relativePath} (HTTP ${response.status})`);
+    return Buffer.from(await response.arrayBuffer());
+  };
 }
 
 function bucketInfo(entry) {
@@ -40,11 +42,11 @@ function bucketInfo(entry) {
   };
 }
 
-await rm(temporary, { recursive: true, force: true });
-await rm(backup, { recursive: true, force: true });
-
-try {
+export async function readSignedSnapshot(download, expectedPointer) {
   const stableBytes = await download('stable.json');
+  if (expectedPointer && !stableBytes.equals(expectedPointer)) {
+    throw new Error('Published snapshot pointer does not match the committed channel');
+  }
   const signature = Buffer.from((await download('stable.sig')).toString('utf8').trim(), 'base64');
   if (signature.byteLength !== 64 || !verify('sha256', stableBytes, { key: publicKey, dsaEncoding: 'ieee-p1363' }, signature)) {
     throw new Error('Remote snapshot pointer signature is invalid');
@@ -73,15 +75,13 @@ try {
     throw new Error('Remote snapshot pack checksum or size mismatch');
   }
 
-  await mkdir(path.join(temporary, 'title'), { recursive: true });
-  await mkdir(path.join(temporary, 'steam'), { recursive: true });
   const sortedEntries = [...manifest.entries].sort((left, right) => left.offset - right.offset);
   let expectedOffset = 0;
-  const paths = new Set();
+  const files = new Map();
   for (const entry of sortedEntries) {
     const expectedPath = `${entry.kind}/${entry.name}.bin.gz`;
     if ((entry.kind !== 'title' && entry.kind !== 'steam') || !/^[0-9a-f]$/.test(entry.name)
-      || entry.path !== expectedPath || paths.has(entry.path) || entry.offset !== expectedOffset
+      || entry.path !== expectedPath || files.has(entry.path) || entry.offset !== expectedOffset
       || !Number.isSafeInteger(entry.compressedBytes) || entry.compressedBytes < 1) {
       throw new Error(`Invalid remote snapshot entry ${entry.path}`);
     }
@@ -93,11 +93,10 @@ try {
     if (uncompressed.byteLength !== entry.uncompressedBytes || digest(uncompressed) !== entry.uncompressedSha256) {
       throw new Error(`Uncompressed checksum mismatch for ${entry.path}`);
     }
-    await writeFile(path.join(temporary, ...entry.path.split('/')), compressed);
-    paths.add(entry.path);
+    files.set(entry.path, compressed);
     expectedOffset += entry.compressedBytes;
   }
-  if (expectedOffset !== pack.byteLength || paths.size !== 32) throw new Error('Remote snapshot pack layout is invalid');
+  if (expectedOffset !== pack.byteLength || files.size !== 32) throw new Error('Remote snapshot pack layout is invalid');
 
   const packagedManifest = {
     schema: 7,
@@ -121,19 +120,38 @@ try {
     titleBuckets: sortedEntries.filter((entry) => entry.kind === 'title').map(bucketInfo),
     steamBuckets: sortedEntries.filter((entry) => entry.kind === 'steam').map(bucketInfo),
   };
-  await writeFile(path.join(temporary, 'snapshot.json'), `${JSON.stringify(packagedManifest, null, 2)}\n`, 'utf8');
-  const verified = await verifySnapshot(temporary);
+  files.set('snapshot.json', Buffer.from(`${JSON.stringify(packagedManifest, null, 2)}\n`));
+  return { version: manifest.snapshotVersion, files };
+}
 
-  await rename(target, backup);
+async function installPackagedSnapshot(download) {
+  const { version, files } = await readSignedSnapshot(download);
+  const target = path.resolve('public/data/hltb-snapshot');
+  const temporary = path.resolve('public/data', `.hltb-snapshot.next-${process.pid}`);
+  const backup = path.resolve('public/data', `.hltb-snapshot.backup-${process.pid}`);
   try {
-    await rename(temporary, target);
-  } catch (error) {
-    await rename(backup, target);
-    throw error;
+    await mkdir(path.join(temporary, 'title'), { recursive: true });
+    await mkdir(path.join(temporary, 'steam'), { recursive: true });
+    for (const [relative, bytes] of files) await writeFile(path.join(temporary, relative), bytes);
+    const verified = await verifySnapshot(temporary);
+    await rename(target, backup);
+    try {
+      await rename(temporary, target);
+    } catch (error) {
+      await rename(backup, target);
+      throw error;
+    }
+    await rm(backup, { recursive: true, force: true });
+    console.log(`Installed signed snapshot ${version}: ${verified.entries} games, ${verified.steamMappings} Steam mappings (${verified.compressedBytes} bytes).`);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
   }
-  await rm(backup, { recursive: true, force: true });
-  console.log(`Installed signed snapshot ${manifest.snapshotVersion}: ${verified.entries} games, ${verified.steamMappings} Steam mappings (${verified.compressedBytes} bytes).`);
-} finally {
-  await rm(temporary, { recursive: true, force: true });
-  await rm(backup, { recursive: true, force: true });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [argument, directory] = process.argv.slice(2);
+  const load = argument === '--local'
+    ? (relative) => readFile(path.join(directory, relative))
+    : remoteSnapshotReader(argument ?? channelUrl);
+  await installPackagedSnapshot(load);
 }

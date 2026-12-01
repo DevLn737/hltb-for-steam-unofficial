@@ -10,41 +10,40 @@ from .model import GameRecord, extract_record
 class NextDataParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.capture = False
-        self.parts: list[str] = []
+        self.parts: list[str] | None = None
+        self.is_next_data = False
+        self.next_data: list[str] = []
+        self.candidates: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attributes = dict(attrs)
-        self.capture = tag == "script" and (
-            attributes.get("id") == "__NEXT_DATA__" or attributes.get("type") == "application/json"
-        )
+        if tag == "script":
+            self.parts = []
+            self.is_next_data = ("id", "__NEXT_DATA__") in attrs
 
     def handle_endtag(self, tag: str) -> None:
-        if tag == "script":
-            self.capture = False
+        if tag == "script" and self.parts is not None:
+            body = "".join(self.parts).lstrip()
+            if body.startswith("{"):
+                (self.next_data if self.is_next_data else self.candidates).append(body)
+            self.parts = None
 
     def handle_data(self, data: str) -> None:
-        if self.capture and data.lstrip().startswith('{"props"'):
+        if self.parts is not None:
             self.parts.append(data)
 
 
 def parse_game_page(html: str) -> GameRecord:
     parser = NextDataParser()
     parser.feed(html)
-    candidates = parser.parts
-    if not candidates:
-        start = html.find('{"props"')
-        end = html.rfind("</script>")
-        if start >= 0 and end > start:
-            candidates = [html[start:end]]
-    for candidate in candidates:
+    parser.close()
+    for candidate in (*parser.next_data, *parser.candidates):
         try:
             payload: Any = json.loads(candidate)
             source = payload["props"]["pageProps"]["game"]["data"]
             record = extract_record(source)
             if record is not None:
                 return record
-        except (KeyError, TypeError, json.JSONDecodeError):
+        except (KeyError, TypeError, ValueError):
             continue
     raise ValueError("HLTB page did not contain a valid game payload")
 

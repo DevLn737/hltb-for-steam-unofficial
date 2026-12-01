@@ -34,4 +34,8 @@ describe('strict title matching', () => {
     ]);
     expect(match?.candidate.id).toBe(4);
   });
+
+  it('does not select an arbitrary exact title when different games tie', () => {
+    expect(findStrictMatch('Game', [{ id: 1, name: 'Game' }, { id: 2, name: 'Game!' }])).toBeNull();
+  });
 });

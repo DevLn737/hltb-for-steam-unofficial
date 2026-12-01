@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import gzip
 from pathlib import Path
@@ -18,7 +19,7 @@ def create_backup(database_path: str | Path, directory: str | Path, now: datetim
     temporary = Path(temporary_name)
     output = target_directory / f"hltb-{now.strftime('%Y%m%dT%H%M%SZ')}.sqlite.gz"
     try:
-        with sqlite3.connect(source_path) as source, sqlite3.connect(temporary) as target:
+        with closing(sqlite3.connect(source_path)) as source, closing(sqlite3.connect(temporary)) as target:
             source.backup(target)
         with temporary.open("rb") as source, output.open("wb") as raw_target:
             with gzip.GzipFile(fileobj=raw_target, mode="wb", compresslevel=9, mtime=0) as target:

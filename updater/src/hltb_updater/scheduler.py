@@ -107,7 +107,12 @@ def update_database(
         tail_end = int(database.get_metadata('tail_end_id'))
     database.set_metadata('tail_end_id', str(tail_end))
 
+    # Unknown IDs are discovery probes. Tombstones in the overlap are
+    # retried on their stored dates, including the 15-day 404 interval.
+    deferred = database.deferred_tail_ids(tail_start, tail_end, now.date())
     for game_id in range(tail_start, tail_end + 1):
+        if game_id in deferred:
+            continue
         if time.monotonic() >= deadline:
             stats.budget_exhausted = True
             database.set_metadata('tail_next_id', str(game_id))

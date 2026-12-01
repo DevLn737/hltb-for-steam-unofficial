@@ -2,7 +2,7 @@ import { browser } from 'wxt/browser';
 import { DEFAULT_SETTINGS, type ExtensionSettings } from '../core/contracts';
 import { isExtensionSettings } from '../core/runtime-validation';
 
-const SETTINGS_KEY = 'settings:v2';
+export const SETTINGS_KEY = 'settings:v2';
 
 export async function getSettings(): Promise<ExtensionSettings> {
   const stored = (await browser.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY];

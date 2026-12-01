@@ -69,6 +69,20 @@ describe('IndexedDB remote snapshot store', () => {
     await expect(store.getActive()).resolves.toMatchObject({ activeVersion: '2026.08.10.1' });
   });
 
+  it('preserves the prior revision when reinstalling the active version', async () => {
+    const store = new IndexedDbRemoteSnapshotStore('test-reinstall-store');
+    const first = await fixture('2026.08.10.1');
+    const second = await fixture('2026.08.10.2');
+    await store.install(first.manifest, first.buckets);
+    await store.install(second.manifest, second.buckets);
+    await store.install(second.manifest, second.buckets);
+
+    await expect(store.getActive()).resolves.toMatchObject({
+      activeVersion: '2026.08.10.2', previousVersion: '2026.08.10.1',
+    });
+    await expect(store.getBucket('2026.08.10.1', 'title/0.bin.gz')).resolves.not.toBeNull();
+  });
+
   it('clears incompatible pre-v7 remote snapshots during the database upgrade', async () => {
     const name = 'test-schema-upgrade-store';
     await new Promise<void>((resolve, reject) => {

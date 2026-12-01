@@ -29,6 +29,15 @@ describe('Steam page detection', () => {
     });
   });
 
+  it('uses the visible title even when the unused URL slug has bad escapes', () => {
+    document.body.innerHTML = '<div class="apphub_AppName">Half-Life</div>';
+    expect(extractSteamGamePage(document, 'https://store.steampowered.com/app/10/%E0%A4%A/'))?.toMatchObject({ title: 'Half-Life' });
+  });
+
+  it('skips a malformed slug if there is no title in the page', () => {
+    expect(extractSteamGamePage(document, 'https://store.steampowered.com/app/10/%E0%A4%A/')).toBeNull();
+  });
+
   it('ignores non-game pages', () => {
     expect(extractSteamGamePage(document, 'https://store.steampowered.com/search/')).toBeNull();
   });

@@ -59,13 +59,13 @@ export class IndexedDbRemoteSnapshotStore implements RemoteSnapshotStore {
 
   async getActive(): Promise<ActiveRemoteSnapshot | null> {
     const database = await this.open();
-    const metaTransaction = database.transaction(META_STORE, 'readonly');
-    const active = await requestResult(metaTransaction.objectStore(META_STORE).get(ACTIVE_KEY)) as ActiveRecord | undefined;
-    await transactionDone(metaTransaction);
+    const transaction = database.transaction([META_STORE, MANIFEST_STORE], 'readonly');
+    const active = await requestResult(transaction.objectStore(META_STORE).get(ACTIVE_KEY)) as ActiveRecord | undefined;
+    const manifest = active
+      ? await requestResult(transaction.objectStore(MANIFEST_STORE).get(active.activeVersion)) as SnapshotManifestV7 | undefined
+      : undefined;
+    await transactionDone(transaction);
     if (!active?.activeVersion) return null;
-    const manifestTransaction = database.transaction(MANIFEST_STORE, 'readonly');
-    const manifest = await requestResult(manifestTransaction.objectStore(MANIFEST_STORE).get(active.activeVersion)) as SnapshotManifestV7 | undefined;
-    await transactionDone(manifestTransaction);
     if (!manifest) throw new Error(`Missing active remote snapshot manifest ${active.activeVersion}`);
     return {
       activeVersion: active.activeVersion,
@@ -84,37 +84,42 @@ export class IndexedDbRemoteSnapshotStore implements RemoteSnapshotStore {
 
   async install(manifest: SnapshotManifestV7, buckets: Map<string, Uint8Array>): Promise<void> {
     if (buckets.size !== manifest.entries.length) throw new Error('Remote snapshot bucket set is incomplete');
-    const current = await this.getActive();
-    const database = await this.open();
-    const transaction = database.transaction([META_STORE, MANIFEST_STORE, BUCKET_STORE], 'readwrite');
-    const manifests = transaction.objectStore(MANIFEST_STORE);
-    const storedBuckets = transaction.objectStore(BUCKET_STORE);
-    manifests.put(manifest);
-    for (const entry of manifest.entries) {
+    const version = manifest.snapshotVersion;
+    const records = manifest.entries.map((entry): BucketRecord => {
       const bytes = buckets.get(entry.path);
       if (!bytes || bytes.byteLength !== entry.compressedBytes) {
-        transaction.abort();
         throw new Error(`Remote snapshot bucket ${entry.path} is missing`);
       }
-      storedBuckets.put({
-        id: `${manifest.snapshotVersion}:${entry.path}`,
-        version: manifest.snapshotVersion,
+      return {
+        id: `${version}:${entry.path}`,
+        version,
         path: entry.path,
         bytes: exactArrayBuffer(bytes),
-      } satisfies BucketRecord);
+      };
+    });
+    const database = await this.open();
+    const transaction = database.transaction([META_STORE, MANIFEST_STORE, BUCKET_STORE], 'readwrite');
+    const meta = transaction.objectStore(META_STORE);
+    const manifests = transaction.objectStore(MANIFEST_STORE);
+    const storedBuckets = transaction.objectStore(BUCKET_STORE);
+    const [current, manifestKeys, bucketKeys] = await Promise.all([
+      requestResult(meta.get(ACTIVE_KEY)) as Promise<ActiveRecord | undefined>,
+      requestResult(manifests.getAllKeys()),
+      requestResult(storedBuckets.getAllKeys()),
+    ]);
+    const previousVersion = current?.activeVersion === version ? current.previousVersion : current?.activeVersion;
+    const keep = new Set([version, previousVersion]);
+
+    manifests.put(manifest);
+    for (const record of records) storedBuckets.put(record);
+    meta.put({ key: ACTIVE_KEY, activeVersion: version, ...(previousVersion ? { previousVersion } : {}) } satisfies ActiveRecord);
+    for (const key of manifestKeys) {
+      if (typeof key === 'string' && !keep.has(key)) manifests.delete(key);
     }
-    transaction.objectStore(META_STORE).put({
-      key: ACTIVE_KEY,
-      activeVersion: manifest.snapshotVersion,
-      ...(current?.activeVersion && current.activeVersion !== manifest.snapshotVersion
-        ? { previousVersion: current.activeVersion }
-        : current?.previousVersion ? { previousVersion: current.previousVersion } : {}),
-    } satisfies ActiveRecord);
+    for (const key of bucketKeys) {
+      if (typeof key === 'string' && !keep.has(key.split(':', 1)[0])) storedBuckets.delete(key);
+    }
     await transactionDone(transaction);
-    await this.removeOldVersions(new Set([
-      manifest.snapshotVersion,
-      ...(current?.activeVersion && current.activeVersion !== manifest.snapshotVersion ? [current.activeVersion] : []),
-    ]));
   }
 
   async clear(): Promise<void> {
@@ -123,20 +128,6 @@ export class IndexedDbRemoteSnapshotStore implements RemoteSnapshotStore {
     transaction.objectStore(META_STORE).clear();
     transaction.objectStore(MANIFEST_STORE).clear();
     transaction.objectStore(BUCKET_STORE).clear();
-    await transactionDone(transaction);
-  }
-
-  private async removeOldVersions(keep: Set<string>): Promise<void> {
-    const database = await this.open();
-    const transaction = database.transaction([MANIFEST_STORE, BUCKET_STORE], 'readwrite');
-    const manifests = transaction.objectStore(MANIFEST_STORE);
-    const buckets = transaction.objectStore(BUCKET_STORE);
-    for (const key of await requestResult(manifests.getAllKeys())) {
-      if (typeof key === 'string' && !keep.has(key)) manifests.delete(key);
-    }
-    for (const key of await requestResult(buckets.getAllKeys())) {
-      if (typeof key === 'string' && ![...keep].some((version) => key.startsWith(`${version}:`))) buckets.delete(key);
-    }
     await transactionDone(transaction);
   }
 

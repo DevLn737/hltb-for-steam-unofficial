@@ -1,5 +1,5 @@
 from collections import deque
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -45,7 +45,7 @@ def test_midnight_checks_use_response_date_and_cycle_completion_time(tmp_path, m
 def test_failed_cycle_preserves_previous_completion_and_blocks_publication(tmp_path, monkeypatch) -> None:
     database = Database(tmp_path / "state.sqlite")
     database.initialize()
-    database.upsert(GameRecord(1, "Game", 60, None, None, 1, None), START)
+    database.upsert(GameRecord(1, "Game", 60, None, None, 1, None), START - timedelta(days=14))
     database.set_metadata("last_update_at", START.isoformat())
     monkeypatch.setattr(scheduler, "utc_now", lambda: RESPONSE)
 

@@ -1,7 +1,9 @@
 // @vitest-environment node
 
 import { describe, expect, it } from 'vitest';
-import { verifyReleaseFreshness } from '../scripts/verify-release-snapshot.mjs';
+import { verifyReleaseChannel, verifyReleaseFreshness, verifyReleaseTag } from '../scripts/verify-release-snapshot.mjs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 
 const now = Date.parse('2026-10-12T04:00:00Z');
 const current = {
@@ -39,5 +41,41 @@ describe('release snapshot freshness gate', () => {
 
   it('rejects data without signed-channel provenance', () => {
     expect(() => verifyReleaseFreshness({ ...current, origin: 'Unsigned import' }, now)).toThrow(/signed snapshot channel/);
+  });
+});
+
+describe('release snapshot provenance', () => {
+  const channel = (relative) => readFile(path.join('docs/data/v2', relative));
+  const packaged = (relative) => readFile(path.join('public/data/hltb-snapshot', relative));
+
+  it('requires the complete v-prefixed package version', () => {
+    expect(() => verifyReleaseTag('v2.2.8', '2.2.8')).not.toThrow();
+    expect(() => verifyReleaseTag('v2.2.7', '2.2.8')).toThrow(/does not match/);
+    expect(() => verifyReleaseTag('2.2.8', '2.2.8')).toThrow(/does not match/);
+    expect(() => verifyReleaseTag('v2.2.8-rc', '2.2.8')).toThrow(/does not match/);
+  });
+
+  it('accepts the exact files derived from the committed signed channel', async () => {
+    await expect(verifyReleaseChannel(channel, packaged)).resolves.toMatch(/^\d{4}\.\d{2}\.\d{2}\.\d+$/);
+  });
+
+  it('rejects a matching pointer with a damaged signature or pack', async () => {
+    for (const damaged of [(relative) => relative === 'stable.sig', (relative) => relative.endsWith('.pack')]) {
+      await expect(verifyReleaseChannel(async (relative) => {
+        const bytes = await channel(relative);
+        if (damaged(relative)) bytes[0] ^= 128;
+        return bytes;
+      }, packaged)).rejects.toThrow(/signature|pack checksum/);
+    }
+  });
+
+  it('rejects a changed packaged bucket or manifest despite valid channel files', async () => {
+    for (const damaged of ['snapshot.json', 'title/0.bin.gz']) {
+      await expect(verifyReleaseChannel(channel, async (relative) => {
+        const bytes = await packaged(relative);
+        if (relative === damaged) bytes[0] ^= 128;
+        return bytes;
+      })).rejects.toThrow(/does not match the signed channel/);
+    }
   });
 });

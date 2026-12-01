@@ -99,6 +99,7 @@ export interface SnapshotLookupManifest {
   sourceUpdatedAt: string;
   baselineUpdatedAt: string;
   checkedDates: string[];
+  origin?: string;
   bucketCount: 16;
   titleBuckets: SnapshotBucketInfo[];
   steamBuckets: SnapshotBucketInfo[];

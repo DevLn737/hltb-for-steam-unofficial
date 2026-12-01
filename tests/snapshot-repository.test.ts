@@ -55,7 +55,7 @@ function remoteManifest(): SnapshotManifestV7 {
   };
 }
 
-function packagedSource(sourceUpdatedAt = '2026-07-22'): SnapshotSource {
+function packagedSource(sourceUpdatedAt = '2026-07-22', origin?: string): SnapshotSource {
   const buckets = Array.from({ length: 16 }, (_, index) => ({
     name: index.toString(16),
     entries: 1,
@@ -69,6 +69,7 @@ function packagedSource(sourceUpdatedAt = '2026-07-22'): SnapshotSource {
     format: 'front-coded-uleb128-delta-v3',
     compression: 'gzip',
     sourceUpdatedAt,
+    ...(origin === undefined ? {} : { origin }),
     baselineUpdatedAt: '2026-07-22',
     checkedDates: ['2026-07-22'],
     bucketCount: 16,
@@ -113,6 +114,16 @@ describe('SnapshotRepository', () => {
     await expect(repository.lookup('0', 'Packaged Game')).resolves.toBeNull();
   });
 
+  it('uses the newer packaged revision on the same UTC date', async () => {
+    const getBucket = vi.fn(async () => emptyTitle);
+    const repository = new SnapshotRepository(remoteStore(getBucket), {
+      source: packagedSource('2026-09-01', 'Incremental HLTB detail snapshot; packaged from signed snapshot 2026.09.01.10'),
+    });
+
+    await expect(repository.lookup('0', 'Packaged Game')).resolves.toMatchObject({ gameId: 123 });
+    expect(getBucket).not.toHaveBeenCalled();
+  });
+
   it('uses the remote snapshot when packaged metadata is unavailable', async () => {
     const repository = new SnapshotRepository(
       remoteStore(async (_version, path) => path.startsWith('title/') ? emptyTitle : emptySteam),
@@ -147,5 +158,20 @@ describe('SnapshotRepository', () => {
       completionist: 180,
     });
   });
+
+  it('uses the packaged snapshot when IndexedDB never opens', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = remoteStore(async () => null);
+      store.getActive = () => new Promise(() => undefined);
+      const repository = new SnapshotRepository(store, { source: packagedSource() });
+      const lookup = repository.lookup('0', 'Packaged Game');
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      await expect(lookup).resolves.toMatchObject({ gameId: 123 });
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 600);
 });
 

@@ -143,6 +143,38 @@ describe('remote snapshot updater', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('keeps the active revision when the channel returns an older signed version', async () => {
+    const fixture = await remoteFixture('2026.09.01.9');
+    const store = new MemoryStore();
+    const newerVersion = '2026.09.01.10';
+    store.active = { activeVersion: newerVersion, manifest: { ...fixture.manifest, snapshotVersion: newerVersion } };
+    const manager = new SnapshotUpdateManager(store, {
+      fetch: fixtureFetch(fixture), publicKey: fixture.publicKey, metadata: new MemoryMetadata(),
+      baseUrl: 'https://example.test/data/',
+    });
+
+    await expect(manager.check()).resolves.toMatchObject({ status: 'current', activeVersion: newerVersion });
+    expect(store.active.activeVersion).toBe(newerVersion);
+  });
+
+  it('repairs missing and corrupted buckets when checking the active revision', async () => {
+    const fixture = await remoteFixture();
+    const store = new MemoryStore();
+    const manager = new SnapshotUpdateManager(store, {
+      fetch: fixtureFetch(fixture), publicKey: fixture.publicKey, metadata: new MemoryMetadata(),
+      baseUrl: 'https://example.test/data/',
+    });
+    const version = fixture.manifest.snapshotVersion;
+    await manager.check();
+    store.buckets.delete(`${version}:title/0.bin.gz`);
+    const sameLength = store.buckets.get(`${version}:title/1.bin.gz`)!.byteLength;
+    store.buckets.set(`${version}:title/1.bin.gz`, new Uint8Array(sameLength));
+
+    await expect(manager.check(true)).resolves.toMatchObject({ status: 'updated', activeVersion: version });
+    expect((await store.getBucket(version, 'title/0.bin.gz'))?.[0]).toBe(0x1f);
+    expect((await store.getBucket(version, 'title/1.bin.gz'))?.[0]).toBe(0x1f);
+  });
+
   it('rejects oversized metadata before buffering its body', async () => {
     const fixture = await remoteFixture();
     const store = new MemoryStore();
@@ -157,6 +189,45 @@ describe('remote snapshot updater', () => {
     });
     await expect(manager.check()).resolves.toMatchObject({ status: 'failed', error: expect.stringContaining('size limit') });
     expect(store.active).toBeNull();
+  });
+
+  it('cancels a pointer stream that exceeds the limit without Content-Length', async () => {
+    const cancelled = vi.fn();
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array(65 * 1024)); },
+      cancel: cancelled,
+    });
+    const manager = new SnapshotUpdateManager(new MemoryStore(), {
+      fetch: vi.fn(async (input: RequestInfo | URL) => String(input).endsWith('/stable.json')
+        ? new Response(stream)
+        : new Response('signature')) as unknown as typeof fetch,
+      metadata: new MemoryMetadata(), baseUrl: 'https://example.test/data/',
+    });
+
+    await expect(manager.check()).resolves.toMatchObject({ status: 'failed', error: expect.stringContaining('size limit') });
+    expect(cancelled).toHaveBeenCalledOnce();
+  }, 600);
+
+  it('aborts a snapshot download when the check deadline expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const signal = init?.signal;
+        if (!signal) throw new Error('No cancellation signal');
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Timed out', 'AbortError')), { once: true });
+        });
+      });
+      const manager = new SnapshotUpdateManager(new MemoryStore(), {
+        fetch: fetchImpl as unknown as typeof fetch,
+        metadata: new MemoryMetadata(), baseUrl: 'https://example.test/data/',
+      });
+      const pending = manager.check();
+      await vi.advanceTimersByTimeAsync(45_000);
+      await expect(pending).resolves.toMatchObject({ status: 'failed', error: expect.stringContaining('timed out') });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

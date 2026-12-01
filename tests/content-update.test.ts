@@ -96,3 +96,68 @@ describe('content snapshot activation', () => {
     expect(lookupCount).toBe(1);
   });
 });
+
+describe('content card lifecycle', () => {
+  it('renders the same game after Steam replaces the widget parent', async () => {
+    let refresh: MutationCallback | undefined;
+    const OriginalObserver = MutationObserver;
+    vi.stubGlobal('MutationObserver', class extends OriginalObserver {
+      constructor(callback: MutationCallback) {
+        super(callback);
+        refresh = callback;
+      }
+    });
+    vi.spyOn(browser.runtime, 'sendMessage').mockImplementation(async (message: unknown) => {
+      const request = message as RuntimeRequest;
+      if (request.type === 'CHECK_SNAPSHOT_UPDATE') return { ok: true, update: { status: 'current' } };
+      if (request.type === 'GET_SETTINGS') return { ok: true, settings: DEFAULT_SETTINGS };
+      return { ok: true, data: game };
+    });
+    const { default: content } = await import('../entrypoints/content');
+    (content.main as () => void)();
+    const getTime = () => document.getElementById(WIDGET_ID)?.shadowRoot?.querySelector('.time-mainStory strong')?.textContent;
+    await vi.waitFor(() => expect(getTime()).toBe('1 Hour'));
+
+    document.body.innerHTML = '<main><div class="game_area_purchase"></div></main>';
+    refresh?.([], new OriginalObserver(() => undefined));
+    await vi.waitFor(() => expect(getTime()).toBe('1 Hour'));
+  });
+
+  it('retries a transient lookup failure once', async () => {
+    vi.useFakeTimers();
+    try {
+      let lookups = 0;
+      vi.spyOn(browser.runtime, 'sendMessage').mockImplementation(async (message: unknown) => {
+        const request = message as RuntimeRequest;
+        if (request.type === 'CHECK_SNAPSHOT_UPDATE') return { ok: true, update: { status: 'current' } };
+        if (request.type === 'GET_SETTINGS') return { ok: true, settings: DEFAULT_SETTINGS };
+        lookups += 1;
+        return { ok: false, error: 'network' };
+      });
+      const { default: content } = await import('../entrypoints/content');
+      (content.main as () => void)();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lookups).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rerenders estimates when settings change without repeating the lookup', async () => {
+    let lookups = 0;
+    vi.spyOn(browser.runtime, 'sendMessage').mockImplementation(async (message: unknown) => {
+      const request = message as RuntimeRequest;
+      if (request.type === 'CHECK_SNAPSHOT_UPDATE') return { ok: true, update: { status: 'current' } };
+      if (request.type === 'GET_SETTINGS') return { ok: true, settings: DEFAULT_SETTINGS };
+      lookups += 1;
+      return { ok: true, data: game };
+    });
+    const { default: content } = await import('../entrypoints/content');
+    (content.main as () => void)();
+    const getTime = () => document.getElementById(WIDGET_ID)?.shadowRoot?.querySelector('.time-mainStory strong')?.textContent;
+    await vi.waitFor(() => expect(getTime()).toBe('1 Hour'));
+    await browser.storage.local.set({ 'settings:v2': { ...DEFAULT_SETTINGS, timeFormat: 'hoursMinutes' } });
+    await vi.waitFor(() => expect(getTime()).toBe('1h'));
+    expect(lookups).toBe(1);
+  });
+});

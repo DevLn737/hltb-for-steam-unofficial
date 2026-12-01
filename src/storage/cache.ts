@@ -6,6 +6,11 @@ const CACHE_PREFIX = 'game:v6:';
 const V5_CACHE_PREFIX = 'game:v5:';
 const V4_CACHE_PREFIX = 'game:v4:';
 const LEGACY_CACHE_PREFIX = 'game:v3:';
+const DAY_MS = 86_400_000;
+const MAX_CACHE_AGE_MS = 60 * DAY_MS;
+const MAX_CACHE_ENTRIES = 512;
+const CACHE_PREFIXES = [CACHE_PREFIX, V5_CACHE_PREFIX, V4_CACHE_PREFIX, LEGACY_CACHE_PREFIX];
+let cacheMutation = Promise.resolve();
 
 interface CacheEntry {
   schema: 6;
@@ -63,20 +68,55 @@ function availability(data: Pick<GameTimes, 'mainStory' | 'mainPlusExtras' | 'co
     : 'timed';
 }
 
+function mutateCache(operation: () => Promise<void>): Promise<void> {
+  const result = cacheMutation.then(operation);
+  cacheMutation = result.catch(() => undefined);
+  return result;
+}
+
+function entryUpdatedAt(value: unknown): number {
+  const entry = value as { data?: { updatedAt?: number; fetchedAt?: number } } | undefined;
+  const updatedAt = entry?.data?.updatedAt ?? entry?.data?.fetchedAt;
+  return typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : 0;
+}
+
+function retainEntry(updatedAt: number, now: number): boolean {
+  return updatedAt > 0 && updatedAt <= now && now - updatedAt <= MAX_CACHE_AGE_MS;
+}
+
+function persistCacheEntry(key: string, value: CacheEntry, now: number, migratedFrom?: string): Promise<void> {
+  return mutateCache(async () => {
+    const stored = await browser.storage.local.get(null);
+    if (migratedFrom && !stored[migratedFrom]) return;
+    const oldest = Object.entries(stored)
+      .filter(([candidate]) => candidate !== key && candidate !== migratedFrom && CACHE_PREFIXES.some((prefix) => candidate.startsWith(prefix)))
+      .map(([candidate, entry]) => ({ key: candidate, updatedAt: entryUpdatedAt(entry) }))
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+      .filter(({ updatedAt }, index) => !retainEntry(updatedAt, now) || index >= MAX_CACHE_ENTRIES - 1)
+      .map((entry) => entry.key);
+    if (oldest.length) await browser.storage.local.remove(oldest);
+    if (!stored[key] || entryUpdatedAt(stored[key]) <= value.data.updatedAt) {
+      await browser.storage.local.set({ [key]: value });
+    }
+    if (migratedFrom) await browser.storage.local.remove(migratedFrom);
+  }).catch(() => undefined);
+}
+
 export async function getCachedGame(appId: string, title: string, ttlDays: number, now = Date.now()): Promise<CachedGame | null> {
   const key = cacheKey(appId, title);
   const v5Key = v5CacheKey(appId, title);
   const previousKey = v4CacheKey(appId, title);
   const legacyKey = legacyCacheKey(appId, title);
-  const stored = await browser.storage.local.get([key, v5Key, previousKey, legacyKey]);
+  const stored = await browser.storage.local.get([key, v5Key, previousKey, legacyKey]).catch(() => null);
+  if (!stored) return null;
   let value = stored[key] as CacheEntry | undefined;
+  let migratedFrom: string | undefined;
   if (!value) {
     const previous = stored[v5Key] as V5CacheEntry | undefined;
     const gameId = previous?.data ? gameIdFromUrl(previous.data.hltbUrl) : null;
     if (previous?.schema === 5 && previous.data?.appId === appId && gameId) {
       value = { schema: 6, data: { ...previous.data, gameId } };
-      await browser.storage.local.set({ [key]: value });
-      await browser.storage.local.remove(v5Key);
+      migratedFrom = v5Key;
     }
   }
   if (!value) {
@@ -85,8 +125,7 @@ export async function getCachedGame(appId: string, title: string, ttlDays: numbe
       const gameId = gameIdFromUrl(previous.data.hltbUrl);
       if (!gameId) return null;
       value = { schema: 6, data: { ...previous.data, gameId, availability: availability(previous.data) } };
-      await browser.storage.local.set({ [key]: value });
-      await browser.storage.local.remove(previousKey);
+      migratedFrom = previousKey;
     }
   }
   if (!value) {
@@ -98,12 +137,21 @@ export async function getCachedGame(appId: string, title: string, ttlDays: numbe
       const gameId = gameIdFromUrl(migrated.hltbUrl);
       if (!gameId) return null;
       value = { schema: 6, data: { ...migrated, gameId, availability: availability(migrated) } };
-      await browser.storage.local.set({ [key]: value });
-      await browser.storage.local.remove(legacyKey);
+      migratedFrom = legacyKey;
     }
   }
   if (!value || value.schema !== 6 || !value.data || value.data.appId !== appId) return null;
-  const fresh = now - value.data.updatedAt <= ttlDays * 24 * 60 * 60 * 1000;
+  const updatedAt = entryUpdatedAt(value);
+  if (!retainEntry(updatedAt, now)) {
+    const expiredKey = migratedFrom ?? key;
+    await mutateCache(async () => {
+      const current = (await browser.storage.local.get(expiredKey))[expiredKey];
+      if (current && !retainEntry(entryUpdatedAt(current), now)) await browser.storage.local.remove(expiredKey);
+    }).catch(() => undefined);
+    return null;
+  }
+  if (migratedFrom) await persistCacheEntry(key, value, now, migratedFrom);
+  const fresh = now - updatedAt <= ttlDays * DAY_MS;
   return { data: {
     ...value.data,
     changes: { mainStory: null, mainPlusExtras: null, completionist: null },
@@ -126,11 +174,14 @@ export async function setCachedGame(data: GameTimes): Promise<void> {
     hltbUrl: data.hltbUrl,
     updatedAt: data.updatedAt,
   };
-  await browser.storage.local.set({ [key]: { schema: 6, data: storedData } satisfies CacheEntry });
+  const now = Date.now();
+  if (retainEntry(data.updatedAt, now)) await persistCacheEntry(key, { schema: 6, data: storedData }, now);
 }
 
 export async function clearGameCache(): Promise<void> {
-  const all = await browser.storage.local.get(null);
-  const keys = Object.keys(all).filter((key) => key.startsWith('game:v'));
-  if (keys.length > 0) await browser.storage.local.remove(keys);
+  await mutateCache(async () => {
+    const all = await browser.storage.local.get(null);
+    const keys = Object.keys(all).filter((key) => key.startsWith('game:v'));
+    if (keys.length > 0) await browser.storage.local.remove(keys);
+  });
 }

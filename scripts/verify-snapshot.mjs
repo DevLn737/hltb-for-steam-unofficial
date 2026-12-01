@@ -5,6 +5,10 @@ import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { decodeSteamIndex, decodeTitleBucket, unpackSnapshotLocation } from '../shared/snapshot-codec.mjs';
 import { compareNormalizedTitles, normalizeTitle, snapshotBucket } from '../shared/title-normalization.mjs';
+
+// The extension build is capped at 2 MiB. Keep 192 KiB for code, locales and other assets.
+const snapshotBudget = 2 * 1024 * 1024 - 192 * 1024;
+
 function digest(value) {
   return createHash('sha256').update(value).digest('hex');
 }
@@ -18,14 +22,16 @@ function validateBucketInfo(info, name, compressed, raw) {
 
 export async function verifySnapshot(root = path.resolve('public/data/hltb-snapshot')) {
   const names = Array.from({ length: 16 }, (_, index) => index.toString(16));
-  const packagedFiles = (await readdir(root, { recursive: true, withFileTypes: true }))
-    .filter((entry) => entry.isFile())
+  const contents = await readdir(root, { recursive: true, withFileTypes: true });
+  if (contents.some((entry) => entry.isSymbolicLink())) throw new Error('Snapshot contains forbidden symbolic links');
+  const packagedFiles = contents.filter((entry) => entry.isFile())
     .map((entry) => path.relative(root, path.join(entry.parentPath, entry.name)).replaceAll('\\', '/'))
     .sort();
   const allowedFiles = ['snapshot.json', ...names.map((name) => `steam/${name}.bin.gz`), ...names.map((name) => `title/${name}.bin.gz`)].sort();
   if (JSON.stringify(packagedFiles) !== JSON.stringify(allowedFiles)) throw new Error('Snapshot contains missing or forbidden files');
 
-  const manifest = JSON.parse(await readFile(path.join(root, 'snapshot.json'), 'utf8'));
+  const manifestBytes = await readFile(path.join(root, 'snapshot.json'));
+  const manifest = JSON.parse(manifestBytes);
   if (manifest.schema !== 7 || manifest.format !== 'front-coded-uleb128-delta-v3' || manifest.compression !== 'gzip'
     || manifest.bucketCount !== 16 || manifest.titleBuckets?.length !== 16 || manifest.steamBuckets?.length !== 16) {
     throw new Error('Invalid HLTB snapshot v7 manifest');
@@ -104,12 +110,21 @@ export async function verifySnapshot(root = path.resolve('public/data/hltb-snaps
     || collisions.reduce((total, count) => total + count, 0) !== manifest.titleCollisionRecordCount) {
     throw new Error('Snapshot cross-reference count mismatch');
   }
-  if (compressedBytes > 1_750_000) throw new Error(`Snapshot is unexpectedly large: ${compressedBytes} bytes`);
-  return { entries, compressedBytes, steamMappings, collisionCount: collisions.length };
+  const packagedBytes = compressedBytes + manifestBytes.byteLength;
+  if (packagedBytes > snapshotBudget) throw new Error(`Snapshot exceeds its ${snapshotBudget}-byte package budget (${packagedBytes} bytes)`);
+  return { entries, compressedBytes, packagedBytes, steamMappings, collisionCount: collisions.length };
+}
+
+export function reportSnapshotBudget(packagedBytes) {
+  const remaining = snapshotBudget - packagedBytes;
+  const message = `Snapshot package uses ${packagedBytes} of ${snapshotBudget} bytes (${remaining} bytes available).`;
+  if (packagedBytes >= snapshotBudget * 0.9) console.warn(`${process.env.GITHUB_ACTIONS ? '::warning::' : ''}${message}`);
+  else console.log(message);
 }
 
 if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const result = await verifySnapshot();
   console.log(`Verified HLTB snapshot v7: ${result.entries} games, ${result.steamMappings} Steam mappings (${result.compressedBytes} bytes).`);
+  reportSnapshotBudget(result.packagedBytes);
 }
 

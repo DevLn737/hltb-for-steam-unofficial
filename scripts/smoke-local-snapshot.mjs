@@ -1,5 +1,5 @@
 import { chromium } from '@playwright/test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -8,8 +8,10 @@ if (!expectedVersion) {
   throw new Error('Usage: node scripts/smoke-local-snapshot.mjs <expected-snapshot-version> [extension-directory]');
 }
 
-const extensionPath = path.resolve(process.argv[3] ?? '.output/chrome-mv3');
-const profilePath = await mkdtemp(path.join(tmpdir(), 'hltb-acceptance-'));
+const buildPath = path.resolve(process.argv[3] ?? '.output/chrome-mv3');
+const temporary = await mkdtemp(path.join(tmpdir(), 'hltb-acceptance-'));
+const extensionPath = path.join(temporary, 'extension');
+const profilePath = path.join(temporary, 'profile');
 const hltbRequests = [];
 let activeContext;
 
@@ -56,6 +58,7 @@ async function assertWidget(context, fixture) {
 }
 
 try {
+  await cp(buildPath, extensionPath, { recursive: true });
   let { context, page } = await launch();
   const update = await message(page, { type: 'CHECK_SNAPSHOT_UPDATE', force: true });
   assert(update.ok === true, `Snapshot update failed: ${JSON.stringify(update)}`);
@@ -91,7 +94,7 @@ try {
   console.log(`Accepted signed snapshot ${expectedVersion}; IndexedDB restart and Steam offline routing passed.`);
 } finally {
   await activeContext?.close().catch(() => undefined);
-  await rm(profilePath, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => {
-    console.warn(`Could not remove temporary profile: ${error.message}`);
+  await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => {
+    console.warn(`Could not remove temporary files: ${error.message}`);
   });
 }

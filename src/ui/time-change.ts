@@ -34,7 +34,7 @@ function compactDuration(minutes: number, format: TimeFormat, locale: Locale): s
 export function describeTimeChange(change: TimeChange, format: TimeFormat, locale: Locale, baselineAt: number | null): { text: string; tone: 'up' | 'down' | 'new' | 'removed'; description: string } | null {
   if (!change) return null;
   const dictionary = words[locale];
-  const date = baselineAt === null ? '' : new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(baselineAt);
+  const date = baselineAt === null ? '' : new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(baselineAt);
   const suffix = date ? ` ${dictionary.since} ${date}` : '';
   if (change.kind === 'new') return { text: dictionary.new, tone: 'new', description: `${dictionary.new}${suffix}` };
   if (change.kind === 'removed') return { text: dictionary.removed, tone: 'removed', description: `${dictionary.removed}${suffix}` };
