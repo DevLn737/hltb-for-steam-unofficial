@@ -66,7 +66,7 @@ To test:
 
 In regular Firefox, the public game title is sent over HTTPS to HowLongToBeat to obtain current completion-time data. If the request fails, a verified signed snapshot and then the packaged local snapshot are used. At most once every 24 hours the extension checks fixed snapshot URLs that contain no page URL, App ID, title, browsing history, or persistent identifier. No analytics, advertising, telemetry, remote executable code, or dynamic developer-operated backend is used.
 
-The declarative network request rules only set the required `Origin` and `Referer` headers for the HowLongToBeat initialization and search endpoints.
+The declarative network request rules only set the required `Origin` and `Referer` headers and a self-identifying `User-Agent` for the HowLongToBeat initialization and search endpoints.
 
 Generated JavaScript is bundled from TypeScript by WXT. The matching source archive contains complete build instructions in `README.md`. Reproduce the Firefox build with:
 

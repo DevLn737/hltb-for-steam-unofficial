@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { HltbClient } from '../src/hltb/client';
 import { HltbNetworkError, HltbRateLimitError } from '../src/hltb/errors';
 
-const initResponse = () => new Response(JSON.stringify({ token: 'token', hpKey: 'captcha', hpVal: 'pass' }), { status: 200 });
+const initResponse = () => new Response(JSON.stringify({ token: 'token' }), { status: 200 });
 const gameResponse = () => new Response(JSON.stringify({
   data: [{
     game_id: 155183,
@@ -16,7 +16,7 @@ const gameResponse = () => new Response(JSON.stringify({
 }), { status: 200 });
 
 describe('HltbClient', () => {
-  it('uses init → bleed authentication and converts seconds to minutes', async () => {
+  it('uses init → search authentication and converts seconds to minutes', async () => {
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(initResponse())
       .mockResolvedValueOnce(gameResponse());
@@ -27,12 +27,12 @@ describe('HltbClient', () => {
       completionist: 3480,
     });
     expect(result?.completionist).not.toBe(276);
-    expect(fetchMock.mock.calls[0]?.[0]).toContain('/api/bleed/init?t=1000');
+    expect(fetchMock.mock.calls[0]?.[0]).toContain('/api/search/site/init?t=1000');
     const search = fetchMock.mock.calls[1];
-    expect(search?.[0]).toBe('https://howlongtobeat.com/api/bleed');
-    expect(search?.[1]?.headers).toMatchObject({ 'x-auth-token': 'token', 'x-hp-key': 'captcha', 'x-hp-val': 'pass' });
+    expect(search?.[0]).toBe('https://howlongtobeat.com/api/search/site');
+    expect(search?.[1]?.headers).toMatchObject({ 'x-auth-token': 'token' });
+    expect(search?.[1]?.headers).not.toHaveProperty('x-hp-key');
     expect(JSON.parse(String(search?.[1]?.body))).toMatchObject({
-      captcha: 'pass',
       searchOptions: { games: { rangeTime: { min: 0, max: 0 } } },
     });
   });

@@ -5,11 +5,12 @@
     "action": {
       "type": "modifyHeaders",
       "requestHeaders": [
-        { "header": "Referer", "operation": "set", "value": "https://howlongtobeat.com/" }
+        { "header": "Referer", "operation": "set", "value": "https://howlongtobeat.com/" },
+        { "header": "User-Agent", "operation": "set", "value": "hltb-for-steam-extension (+https://github.com/DevLn737/hltb-for-steam-unofficial)" }
       ]
     },
     "condition": {
-      "urlFilter": "|https://howlongtobeat.com/api/bleed/init",
+      "urlFilter": "|https://howlongtobeat.com/api/search/site/init",
       "requestMethods": ["get"],
       "resourceTypes": ["xmlhttprequest"]
     }
@@ -21,11 +22,12 @@
       "type": "modifyHeaders",
       "requestHeaders": [
         { "header": "Origin", "operation": "set", "value": "https://howlongtobeat.com" },
-        { "header": "Referer", "operation": "set", "value": "https://howlongtobeat.com/" }
+        { "header": "Referer", "operation": "set", "value": "https://howlongtobeat.com/" },
+        { "header": "User-Agent", "operation": "set", "value": "hltb-for-steam-extension (+https://github.com/DevLn737/hltb-for-steam-unofficial)" }
       ]
     },
     "condition": {
-      "urlFilter": "|https://howlongtobeat.com/api/bleed|",
+      "urlFilter": "|https://howlongtobeat.com/api/search/site|",
       "requestMethods": ["post"],
       "resourceTypes": ["xmlhttprequest"]
     }

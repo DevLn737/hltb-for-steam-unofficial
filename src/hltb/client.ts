@@ -2,14 +2,12 @@ import { findStrictMatch, type MatchCandidate } from '../core/title-matcher';
 import { HltbNetworkError, HltbRateLimitError } from './errors';
 
 const BASE_URL = 'https://howlongtobeat.com';
-const INIT_URL = `${BASE_URL}/api/bleed/init`;
-const SEARCH_URL = `${BASE_URL}/api/bleed`;
+const INIT_URL = `${BASE_URL}/api/search/site/init`;
+const SEARCH_URL = `${BASE_URL}/api/search/site`;
 const AUTH_TTL_MS = 10 * 60 * 1000;
 
 interface AuthSession {
   token: string;
-  hpKey: string;
-  hpVal: string;
   expiresAt: number;
 }
 
@@ -124,7 +122,6 @@ export class HltbClient {
         randomizer: 0,
       },
       useCache: true,
-      [auth.hpKey]: auth.hpVal,
     };
 
     const response = await this.request(SEARCH_URL, {
@@ -133,8 +130,6 @@ export class HltbClient {
         Accept: '*/*',
         'Content-Type': 'application/json',
         'x-auth-token': auth.token,
-        'x-hp-key': auth.hpKey,
-        'x-hp-val': auth.hpVal,
       },
       body: JSON.stringify(payload),
     }, signal, 'search');
@@ -162,8 +157,8 @@ export class HltbClient {
       throw new HltbNetworkError(`HLTB initialization failed with HTTP ${response.status}`, response.status);
     }
     const raw = await this.readJson<Partial<AuthSession>>(response, signal, 'Invalid HLTB initialization response', 'initialization');
-    if (!raw.token || !raw.hpKey || !raw.hpVal) throw new HltbNetworkError('HLTB initialization response is missing authentication fields');
-    this.session = { token: raw.token, hpKey: raw.hpKey, hpVal: raw.hpVal, expiresAt: this.now() + AUTH_TTL_MS };
+    if (!raw.token) throw new HltbNetworkError('HLTB initialization response is missing authentication fields');
+    this.session = { token: raw.token, expiresAt: this.now() + AUTH_TTL_MS };
     return this.session;
   }
 

@@ -59,7 +59,7 @@ try {
   worker.on('console', (message) => events.push({ type: 'console', level: message.type(), text: message.text() }));
   const probe = userAgentMode === 'steam' ? { stage: 'skipped-local-snapshot' } : await worker.evaluate(async () => {
     try {
-      const initUrl = `https://howlongtobeat.com/api/bleed/init?t=${Date.now()}`;
+      const initUrl = `https://howlongtobeat.com/api/search/site/init?t=${Date.now()}`;
       const rulesets = await globalThis.chrome.declarativeNetRequest.getEnabledRulesets();
       const ruleTest = await globalThis.chrome.declarativeNetRequest.testMatchOutcome({
         url: initUrl, type: 'xmlhttprequest', method: 'get', initiator: globalThis.location.origin,
@@ -71,7 +71,7 @@ try {
       if (!init.ok) {
         const body = await init.text();
         const homepage = await fetch('https://howlongtobeat.com/', { credentials: 'include' });
-        const retry = await fetch(`https://howlongtobeat.com/api/bleed/init?t=${Date.now()}`, {
+        const retry = await fetch(`https://howlongtobeat.com/api/search/site/init?t=${Date.now()}`, {
           credentials: 'include', headers: { Accept: '*/*', 'Cache-Control': 'no-cache' },
         });
         return {
@@ -82,11 +82,10 @@ try {
         };
       }
       const auth = await init.json();
-      if (!auth?.token || !auth?.hpKey || !auth?.hpVal) {
+      if (!auth?.token) {
         return { stage: 'init-shape', status: init.status, keys: Object.keys(auth ?? {}) };
       }
       const payload = {
-        [auth.hpKey]: auth.hpVal,
         searchType: 'games', searchTerms: ['CRYMACHINA'], searchPage: 1, size: 20,
         searchOptions: {
           games: {
@@ -100,11 +99,11 @@ try {
         },
         useCache: true,
       };
-      const search = await fetch('https://howlongtobeat.com/api/bleed', {
+      const search = await fetch('https://howlongtobeat.com/api/search/site', {
         method: 'POST',
         headers: {
           Accept: '*/*', 'Content-Type': 'application/json',
-          'X-Auth-Token': auth.token, 'X-Hp-Key': auth.hpKey, 'X-Hp-Val': auth.hpVal,
+          'X-Auth-Token': auth.token,
         },
         body: JSON.stringify(payload),
       });

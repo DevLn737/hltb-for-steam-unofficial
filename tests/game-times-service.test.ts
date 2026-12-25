@@ -100,7 +100,7 @@ describe('GameTimesService', () => {
       baselineUpdatedAt: Date.UTC(2026, 6, 22), updatedAt: Date.UTC(2026, 6, 22),
     };
     const fetch = vi.fn<typeof globalThis.fetch>()
-      .mockResolvedValueOnce(Response.json({ token: 'token', hpKey: 'captcha', hpVal: 'pass' }))
+      .mockResolvedValueOnce(Response.json({ token: 'token' }))
       .mockResolvedValueOnce(Response.json({ data: [first, second].map((id) => ({
         game_id: id, game_name: 'Game', comp_main: id * 3600,
       })) }));
@@ -160,7 +160,7 @@ describe('GameTimesService', () => {
     try {
       const body = () => new Response(new ReadableStream());
       const fetch = vi.fn<typeof globalThis.fetch>()
-        .mockResolvedValueOnce(Response.json({ token: 'token', hpKey: 'captcha', hpVal: 'pass' }))
+        .mockResolvedValueOnce(Response.json({ token: 'token' }))
         .mockImplementation(async () => body());
       const snapshot = new StubSnapshot({
         gameId: 2, matchedTitle: 'Game', mainStory: 90, mainPlusExtras: null, completionist: null,
