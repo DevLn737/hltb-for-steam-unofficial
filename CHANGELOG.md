@@ -11,6 +11,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 - Prefer the newer snapshot revision and repair incomplete locally stored snapshots.
 - Validate SQLite checkpoints before replacement and respect pending retries during catalog discovery.
 - Use consistent title bucketing across the collector and extension. Check titles and Steam mappings when validating catalog changes.
+- Identify the snapshot updater with a non-browser User-Agent so HowLongToBeat's bot challenge serves game pages again, and report a `Client Challenge` page as an access block instead of a parser error.
 
 ## [2.2.8] - 2026-12-01
 

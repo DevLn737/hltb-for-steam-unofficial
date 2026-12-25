@@ -10,6 +10,8 @@ Collection remains sequential with 0.75–1.5-second pacing. Requests already co
 
 A collection error still saves progress, but prevents publication. HTTP 403, 429 and repeated parser errors stop collection; Retry-After survives between runs. A job reaching its time budget finishes the current response, saves the chunk and resumes eligible work in a later job. Completed catch-up cohorts retain the existing publication gate.
 
+HLTB's bot challenge answers browser-like and curl User-Agents with an HTML `Client Challenge` page (HTTP 200) instead of game data, while a client that names itself is served the page. The updater therefore sends its own non-browser User-Agent and must not be changed to a browser string. If a challenge is received anyway, it counts as an access block: collection stops just as it does on HTTP 403, the run reports the cause, and the last signed snapshot stays in place.
+
 ## Keys and recovery
 
 The `SNAPSHOT_SIGNING_KEY` Actions secret holds a Base64-encoded PEM P-256 private key. Its public counterpart is `config/snapshot-public-key.json`; the previous channel's public key is retained in `config/legacy-snapshot-public-key.json`. No private key belongs in source or release assets.

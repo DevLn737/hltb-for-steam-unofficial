@@ -129,7 +129,7 @@ def update_database(
             raise CircuitBreakerError(f"HLTB rate limit is active for {retry_seconds} seconds")
         if result.status == "forbidden":
             apply_result(database, game_id, result, checked_at, stats)
-            raise CircuitBreakerError(f"HLTB stopped the updater with {result.status_code}")
+            raise CircuitBreakerError(result.error or f"HLTB stopped the updater with {result.status_code}")
         if result.status == "parse_error":
             consecutive_parser_errors += 1
             if consecutive_parser_errors >= 5:
@@ -168,7 +168,7 @@ def update_database(
             raise CircuitBreakerError(f"HLTB rate limit is active for {retry_seconds} seconds")
         if result.status == "forbidden":
             apply_result(database, game_id, result, checked_at, stats)
-            raise CircuitBreakerError(f"HLTB stopped the updater with {result.status_code}")
+            raise CircuitBreakerError(result.error or f"HLTB stopped the updater with {result.status_code}")
         if result.status == "parse_error":
             consecutive_parser_errors += 1
             if consecutive_parser_errors >= 5:
@@ -220,7 +220,7 @@ def refresh_catch_up(
             database.set_metadata("retry_after_until", (limited_at + timedelta(seconds=retry_seconds)).isoformat())
             raise CircuitBreakerError(f"HLTB rate limit is active for {retry_seconds} seconds")
         if result.status == "forbidden":
-            raise CircuitBreakerError(f"HLTB stopped the updater with {result.status_code}")
+            raise CircuitBreakerError(result.error or f"HLTB stopped the updater with {result.status_code}")
         if result.status == "parse_error":
             consecutive_parser_errors += 1
             if consecutive_parser_errors >= 5:
@@ -262,7 +262,10 @@ def check_canaries(
             until = datetime.now(timezone.utc) + timedelta(seconds=max(60, result.retry_after or 3600))
             database.set_metadata('retry_after_until', until.isoformat())
         if result.status != "ok" or result.record is None:
-            raise CircuitBreakerError(f"Canary {game_id} failed with {result.status}")
+            message = f"Canary {game_id} failed with {result.status}"
+            if result.status == "forbidden" and result.error:
+                message += f": {result.error}"
+            raise CircuitBreakerError(message)
         expected = canary.get("title")
         if expected is not None and result.record.title != expected:
             raise CircuitBreakerError(f"Canary {game_id} title changed: {result.record.title!r}")

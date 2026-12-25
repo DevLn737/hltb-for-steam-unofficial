@@ -10,10 +10,14 @@ from typing import Literal
 import httpx
 
 from .model import GameRecord
-from .parser import parse_game_page
+from .parser import ClientChallengeError, parse_game_page
 
 
 ResultStatus = Literal["ok", "missing", "forbidden", "rate_limited", "network_error", "parse_error"]
+
+# HLTB's Fastly bot challenge answers browser-like and curl User-Agents with an
+# HTML challenge page. A client that names itself is served the game page.
+USER_AGENT = "hltb-for-steam-unofficial-updater (+https://github.com/DevLn737/hltb-for-steam-unofficial)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +38,7 @@ class HltbClient:
         self._client = httpx.Client(
             base_url="https://howlongtobeat.com",
             headers={
-                "User-Agent": "Mozilla/5.0 (compatible; HLTB-for-Steam snapshot maintenance; +https://github.com/DevLn737/hltb-for-steam-unofficial)",
+                "User-Agent": USER_AGENT,
                 "Accept": "text/html,application/xhtml+xml",
             },
             follow_redirects=True,
@@ -79,6 +83,9 @@ class HltbClient:
             return FetchResult("network_error", status_code=response.status_code, error=f"HTTP {response.status_code}")
         try:
             record = parse_game_page(response.text)
+        except ClientChallengeError as error:
+            # HLTB can deny automated access with an interstitial instead of HTTP 403.
+            return FetchResult("forbidden", status_code=200, error=f"{error} (HTTP 200)")
         except ValueError as error:
             return FetchResult("parse_error", status_code=200, error=str(error))
         if record.hltb_id != game_id:
