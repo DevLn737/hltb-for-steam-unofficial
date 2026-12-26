@@ -2,6 +2,7 @@ import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from '@playwright/test';
+import { assertSteamSnapshotCard } from './live-smoke-checks.mjs';
 
 const appId = process.argv[2] ?? '2258500';
 const slug = process.argv[3] ?? 'CRYMACHINA';
@@ -150,8 +151,15 @@ try {
       clip: { x, y, width: right - x, height: bottom - y },
     });
   }
-  const text = await widget.evaluate((element) => element.shadowRoot?.querySelector('.card')?.textContent?.replace(/\s+/g, ' ').trim() ?? '');
-  process.stdout.write(`${JSON.stringify({ steamUrl, userAgentMode, probe, placement, text, events }, null, 2)}\n`);
+  const { text, footer } = await widget.evaluate((element) => {
+    const root = element.shadowRoot;
+    const normalized = (value) => value?.replace(/\s+/g, ' ').trim() ?? '';
+    return {
+      text: normalized(root?.querySelector('.card')?.textContent),
+      footer: normalized(root?.querySelector('footer')?.textContent),
+    };
+  });
+  process.stdout.write(`${JSON.stringify({ steamUrl, userAgentMode, probe, placement, text, footer, events }, null, 2)}\n`);
   if (userAgentMode === 'chrome' && probe.stage !== 'complete') throw new Error(`HLTB probe failed at ${probe.stage} (HTTP ${probe.status ?? 'unknown'})`);
   if (userAgentMode === 'steam' && events.some((event) => event.type === 'request')) {
     throw new Error('Steam mode unexpectedly contacted HowLongToBeat');
@@ -164,9 +172,7 @@ try {
   } else if (!text.includes('No confident title match was found.') || !text.includes('Search on HowLongToBeat')) {
     throw new Error(`The extension did not render the expected not-found state: ${text}`);
   }
-  if (expectedOutcome === 'result' && userAgentMode === 'steam' && (text.includes('Local snapshot') || !text.includes('Updated'))) {
-    throw new Error(`Steam mode did not render the date-only snapshot footer: ${text}`);
-  }
+  if (expectedOutcome === 'result' && userAgentMode === 'steam') assertSteamSnapshotCard({ text, footer });
 } finally {
   await context.close();
   await rm(temporaryDirectory, { recursive: true, force: true });
