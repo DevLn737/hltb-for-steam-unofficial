@@ -14,6 +14,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 - Identify the snapshot updater with a non-browser User-Agent so HowLongToBeat's bot challenge serves game pages again, and report a `Client Challenge` page as an access block instead of a parser error.
 - Restore live lookups against HowLongToBeat's renamed `search/site` initialization and search endpoints with a single `x-auth-token` handshake.
 - Send a self-identifying non-browser `User-Agent` on those HLTB search requests so the site's bot challenge serves completion-time data instead of an HTML challenge page.
+- Keep the Steam-mode live and local-snapshot smoke checks aligned with current snapshot cards: verify categories and the HLTB link instead of removed check dates, and derive change badges from the active snapshot.
 
 ## [2.2.8] - 2026-12-01
 

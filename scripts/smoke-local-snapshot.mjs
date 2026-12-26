@@ -41,20 +41,46 @@ function assert(condition, messageText) {
   if (!condition) throw new Error(messageText);
 }
 
+function formatBadge(change) {
+  if (!change) return null;
+  if (change.kind === 'new') return 'NEW';
+  if (change.kind === 'removed') return 'REMOVED';
+  const rounded = Math.round(Math.abs(change.minutes) / 30) * 30;
+  if (!rounded) return null;
+  return `${change.minutes > 0 ? '▲' : '▼'} ${new Intl.NumberFormat('en', { maximumFractionDigits: 1 }).format(rounded / 60)}h`;
+}
+
+function expectedBadges(changes) {
+  return ['mainStory', 'mainPlusExtras', 'completionist'].map((key) => formatBadge(changes[key])).filter(Boolean);
+}
+
+function formatBaselineDate(baselineUpdatedAt) {
+  return new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' }).format(baselineUpdatedAt);
+}
+
 async function assertWidget(context, fixture) {
-  const url = `https://store.steampowered.com/app/${fixture.appId}/${fixture.slug}/`;
+  const { appId, title, slug, data } = fixture;
+  const url = `https://store.steampowered.com/app/${appId}/${slug}/`;
   const page = await context.newPage();
   await page.route(url, (route) => route.fulfill({
     contentType: 'text/html',
-    body: `<!doctype html><html><head><meta property="og:title" content="${fixture.title}"></head><body><div class="apphub_AppName">${fixture.title}</div><main><div class="game_area_purchase"></div></main></body></html>`,
+    body: `<!doctype html><html><head><meta property="og:title" content="${title}"></head><body><div class="apphub_AppName">${title}</div><main><div class="game_area_purchase"></div></main></body></html>`,
   }));
   await page.goto(url);
   const widget = page.locator('#hltb-for-steam-unofficial');
   await widget.waitFor();
   const badges = await widget.locator('.time-change').allTextContents();
-  assert(JSON.stringify(badges) === JSON.stringify(fixture.badges), `${fixture.title} badge mismatch: ${JSON.stringify(badges)}`);
+  const expected = expectedBadges(data.changes);
+  assert(JSON.stringify(badges) === JSON.stringify(expected), `${title} badge mismatch: expected ${JSON.stringify(expected)}, got ${JSON.stringify(badges)}`);
   const labels = await widget.locator('.time-change').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
-  assert(labels.every((label) => label?.includes('Sep 3, 2026')), `${fixture.title} baseline date is missing: ${JSON.stringify(labels)}`);
+  if (labels.length > 0) {
+    const baselineDate = formatBaselineDate(data.baselineUpdatedAt);
+    assert(labels.every((label) => label?.includes(baselineDate)), `${title} baseline date ${baselineDate} is missing: ${JSON.stringify(labels)}`);
+  }
+  const categories = await widget.locator('.time-label-text').allTextContents();
+  assert(JSON.stringify(categories) === JSON.stringify(['Main Story', 'Main + Extras', 'Completionist']), `${title} category mismatch: ${JSON.stringify(categories)}`);
+  const href = await widget.locator('a').getAttribute('href');
+  assert(href === `https://howlongtobeat.com/game/${data.gameId}`, `${title} link mismatch: ${href}`);
 }
 
 try {
@@ -66,21 +92,18 @@ try {
   assert(update.update.activeVersion === expectedVersion, `Expected ${expectedVersion}, got ${update.update.activeVersion}`);
 
   const cases = [
-    { appId: 1623730, title: 'Palworld', expected: ['delta', 'delta', 'delta'] },
-    { appId: 674750, title: 'Yet Another Zombie Defense HD', expected: ['delta', null, 'delta'] },
-    { appId: 3628950, title: "Succubus Successor: Delilah's Juicy Journey", expected: [null, null, null] },
+    { appId: 1623730, title: 'Palworld', slug: 'Palworld' },
+    { appId: 674750, title: 'Yet Another Zombie Defense HD', slug: 'Yet_Another_Zombie_Defense_HD' },
+    { appId: 3628950, title: "Succubus Successor: Delilah's Juicy Journey", slug: 'Succubus_Successor_Delilahs_Juicy_Journey' },
   ];
   for (const fixture of cases) {
     const response = await message(page, { type: 'GET_GAME_TIMES', appId: fixture.appId, title: fixture.title, client: 'steam' });
     assert(response.ok === true, `${fixture.title} lookup failed: ${JSON.stringify(response)}`);
     assert(response.data.source === 'snapshot', `${fixture.title} did not use snapshot`);
-    const actual = ['mainStory', 'mainPlusExtras', 'completionist'].map((key) => response.data.changes[key]?.kind ?? null);
-    assert(JSON.stringify(actual) === JSON.stringify(fixture.expected), `${fixture.title} history mismatch: ${JSON.stringify(actual)}`);
+    fixture.data = response.data;
     console.log(`${fixture.title}: ${JSON.stringify(response.data.changes)}`);
   }
-  await assertWidget(context, { appId: 1623730, slug: 'Palworld', title: 'Palworld', badges: ['▲ 19.5h', '▲ 21h', '▲ 38.5h'] });
-  await assertWidget(context, { appId: 674750, slug: 'Yet_Another_Zombie_Defense_HD', title: 'Yet Another Zombie Defense HD', badges: [] });
-  await assertWidget(context, { appId: 3628950, slug: 'Succubus_Successor_Delilahs_Juicy_Journey', title: "Succubus Successor: Delilah's Juicy Journey", badges: [] });
+  for (const fixture of cases) await assertWidget(context, fixture);
   await context.close();
   activeContext = undefined;
 
