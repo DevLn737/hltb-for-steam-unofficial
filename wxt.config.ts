@@ -49,7 +49,7 @@ export default defineConfig({
     short_name: '__MSG_extensionShortName__',
     description: '__MSG_extensionDescription__',
     default_locale: 'en',
-    version: '2.2.8',
+    version: '2.2.9',
     homepage_url: 'https://github.com/DevLn737/hltb-for-steam-unofficial',
     ...(browser === 'firefox' ? {} : { minimum_chrome_version: minimumChromeVersion }),
     permissions: ['storage', 'declarativeNetRequestWithHostAccess'],
