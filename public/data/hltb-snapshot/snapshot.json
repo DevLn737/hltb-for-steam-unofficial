@@ -54,18 +54,18 @@
     "2026-12-30",
     "2026-12-31"
   ],
-  "sourceEntryCount": 88849,
+  "sourceEntryCount": 88859,
   "timedEntryCount": 60479,
   "entryCount": 86099,
-  "originalEntryCount": 88849,
-  "excludedEntryCount": 2750,
+  "originalEntryCount": 88859,
+  "excludedEntryCount": 2760,
   "normalizedTitleCount": 84972,
   "titleCollisionCount": 983,
   "titleCollisionRecordCount": 2110,
   "steamMappingCount": 60974,
   "steamCollisionCount": 168,
   "bucketCount": 16,
-  "origin": "Incremental HLTB detail snapshot; packaged from signed snapshot 2026.12.31.14901",
+  "origin": "Incremental HLTB detail snapshot; packaged from signed snapshot 2026.12.31.15001",
   "titleBuckets": [
     {
       "name": "0",
